@@ -2,11 +2,35 @@
 
 from __future__ import annotations
 
+import logging
+
 from agents.critic_agent import reflect
 from agents.engagement_agent import score
+from agents.tools.readability import reading_minutes
+from agents.writing_agent import shorten_to
 from contracts import BlogState
 
 from ._common import MAX_READ_MINUTES, MAX_REFLECTION_ROUNDS, engagement_line, llm_guard, say, sid
+
+
+log = logging.getLogger(__name__)
+TRIM_WORDS = 560  # MAX_READ_MINUTES * 200 wpm minus a margin
+
+
+def trim_if_long(state: BlogState, config, e) -> dict | None:
+    """Last stop before media: shorten an over-length draft. Never raises."""
+    d = state["draft"]
+    if e.reading_minutes <= MAX_READ_MINUTES:
+        return None
+    try:
+        md = shorten_to(d.markdown, TRIM_WORDS, sid(state))
+    except Exception as ex:  # noqa: BLE001 — a failed trim must not fail the run
+        log.warning("shorten_to failed: %s", type(ex).__name__)
+        return None
+    if md == d.markdown:
+        return None
+    say(config, f"✂️ Trimmed to {reading_minutes(md):.1f} min")
+    return d.model_copy(update={"markdown": md, "version": d.version + 1})
 
 
 def reflect_sources(state: BlogState) -> list[str]:
@@ -27,7 +51,11 @@ def reflect_node(state: BlogState, config) -> dict:
                          f"Too long ({e.reading_minutes:.1f} min read): cut to {MAX_READ_MINUTES} minutes or less"]})
     say(config, f"📊 {engagement_line(e)}" + (" — rewriting" if r.route != "accept" else ""))
     say(config, f"🪞 Reflection {n}/{MAX_REFLECTION_ROUNDS}: {r.route}")
-    return {"reflection": r, "engagement": e, "reflection_rounds": n, "status": "reflect"}
+    out = {"reflection": r, "engagement": e, "reflection_rounds": n, "status": "reflect"}
+    if r.route == "accept" or n >= MAX_REFLECTION_ROUNDS:  # heading to media
+        if trimmed := trim_if_long(state, config, e):
+            out["draft"] = trimmed
+    return out
 
 
 def after_reflect(state: BlogState) -> str:

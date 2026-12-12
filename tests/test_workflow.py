@@ -51,6 +51,7 @@ class Harness:
         self.reflect_eng: list = []
         self.engagements = [EngagementReport(hook=6, clarity=6, skimmability=6, voice=6, overall=6, reading_minutes=2.0)]
         self.cloned: list[str] = []
+        self.shorten = lambda md, n, sid: md
 
         def rank(owner, token, exclude_names=frozenset(), top_n=3):
             self.ranked_exclude.append(set(exclude_names))
@@ -95,6 +96,7 @@ class Harness:
             "nodes.writing_node.run_writing": writing,
             "nodes.critic_node.run_critic": critic,
             "nodes.reflect_node.reflect": reflect,
+            "nodes.reflect_node.shorten_to": lambda md, n, sid: self.shorten(md, n, sid),
             "nodes.reflect_node.score": lambda d, session_id=None: self.engagements.pop(0) if len(self.engagements) > 1 else self.engagements[0],
             "nodes.media_node.find_media": lambda q, **k: [photo],
             "nodes.seo_node.run_seo_optimize": lambda d, r, o, *, session_id: d,
@@ -241,7 +243,8 @@ def test_i_seo_adds_repo_link_and_internal_link(h):
     assert "https://github.com/octo/beta" in md and "github.com/search" not in md
     assert f"]({SITE}/blog)" in md
     assert "{{" not in md and "mermaid.ink/img/" in md and "```mermaid" not in md
-    assert "https://api.openverse.org/v1/images/0/thumb/" in md and "*Ann / CC0*" in md
+    assert h.state()["draft"].hero_image == "https://api.openverse.org/v1/images/0/thumb/"  # hero, so not repeated in body
+    assert "api.openverse.org/v1/images/0/" not in md
     ok = {c.name: c.passed for c in h.state()["seo"].checks}
     assert ok["internal link"] and ok["external link"]
 
@@ -550,7 +553,7 @@ def test_media_auto_inserts_one_of_each_under_h2s(monkeypatch):
     out = media_node(_state(md), {})
     new = out["draft"].markdown
     assert "{{" not in new and [m.kind for m in out["media"]] == ["photo", "gif", "meme"]
-    assert new.index("## H0") < new.index("images/1/") < new.index("## H1")  # first H2
+    assert out["draft"].hero_image.endswith("images/1/thumb/") and "images/1/" not in new  # hero not repeated in body
     assert new.index("## H2") < new.index("giphy") < new.index("## H3")  # middle
     assert new.index("## H3") < new.index("imgflip") < new.index("## H4")  # last-but-one
 
@@ -698,3 +701,73 @@ def test_hero_from_cover_tool_with_credit_else_fallback(monkeypatch):
     monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("https://image.pollinations.ai/x", ""))
     out = media_node(_state("Intro para.\n\n## A\n\ntext\n"), {})
     assert out["draft"].hero_image == "https://image.pollinations.ai/x" and "*Photo" not in out["draft"].markdown
+
+
+def test_long_draft_trimmed_before_media_and_review(h):
+    h.engagements = [EngagementReport(hook=5, clarity=5, skimmability=5, voice=5, overall=8, reading_minutes=4.8)]
+    calls = []
+    h.shorten = lambda md, n, sid: calls.append(n) or md.replace("Hello flows.", "Hi.")
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert calls == [560] and _kind(res) == "review"  # only once, when heading to media
+    assert "✂️ Trimmed to" in h.texts and h.state()["draft"].version == 4  # 3 writes + 1 trim
+    assert "Hi." in h.state()["draft"].markdown
+
+
+def test_trim_unchanged_keeps_version_and_failure_never_fails_run(h):
+    h.engagements = [EngagementReport(hook=5, clarity=5, skimmability=5, voice=5, overall=8, reading_minutes=4.8)]
+    h.start(repo_hint="https://github.com/octo/delta")
+    assert h.state()["draft"].version == 3 and "Trimmed" not in h.texts
+
+    def boom(md, n, sid):
+        raise RuntimeError("llm")
+
+    h.shorten = boom
+    from nodes.reflect_node import trim_if_long
+
+    assert trim_if_long({"draft": h.state()["draft"]}, {}, h.engagements[0]) is None
+
+
+def test_writing_status_is_not_the_review_message(h):
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert "Draft v1 written (" in h.texts and "critic reviewing next" in h.texts
+    assert "ready for review" in h.texts and _kind(res) == "review"
+
+
+def test_media_never_repeats_an_image_or_the_hero(monkeypatch):
+    from nodes.media_node import dedupe_images, media_node
+
+    u = "https://api.openverse.org/v1/images/0/thumb/"
+    md = f"## A\n\n![x]({u})\n\n*Ann*\n\ntext\n\n## B\n\n![y]({u})\n\n*Ann*\n\nmore\n"
+    assert dedupe_images(md).count(u) == 1 and dedupe_images(md).count("*Ann*") == 1
+    assert dedupe_images(md, u).count(u) == 0
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: [MediaItem(kind="photo", url=u, alt="p")])
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: (u, "c"))
+    out = media_node(_state(md), {})["draft"]
+    assert out.hero_image == u and out.markdown.count(u) == 0
+
+
+def test_close_with_timeout_returns_even_if_close_hangs(monkeypatch):
+    import threading
+
+    import main
+
+    gate = threading.Event()
+
+    class Hung:
+        def close(self):
+            gate.wait(5)
+
+    class Ok:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    ok = Ok()
+    assert main.close_with_timeout(ok, 1) and ok.closed
+    assert main.close_with_timeout(Hung(), 0.1) is False
+    exits = []
+    monkeypatch.setattr(main.os, "_exit", exits.append)
+    main._finish(Hung(), 0.1)
+    assert exits == [1]
+    gate.set()

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import re
 import sys
+import threading
 from pathlib import Path
 
 from agents.tools.whatsapp_tool import NullChannel, Reply, WhatsAppChannel, parse_reply
@@ -98,6 +100,24 @@ def _close(ch) -> None:
         ch.close()
 
 
+def close_with_timeout(ch, timeout_s: float = 10) -> bool:
+    """Close in a daemon thread; False if it is still blocked after timeout_s (neonize can hang)."""
+    t = threading.Thread(target=_close, args=(ch,), daemon=True)
+    t.start()
+    t.join(timeout_s)
+    return not t.is_alive()
+
+
+def _finish(ch, timeout_s: float = 10) -> None:
+    """End of a one-shot CLI command: close with timeout, flush logs, force exit if close hung."""
+    if not close_with_timeout(ch, timeout_s):
+        logging.getLogger(__name__).warning("WhatsApp close timed out; forcing exit")
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
+
+
 def cmd_login(_args) -> None:
     ch = _open_channel()
     ch.send_text("✅ Blog agent connected to WhatsApp.")
@@ -110,7 +130,7 @@ def cmd_run(args) -> None:
     try:
         _run(args, build_graph(sqlite_saver()), ch, dry_run=args.dry_run)
     finally:
-        _close(ch)
+        _finish(ch)
 
 
 def cmd_redo(args) -> None:
@@ -118,7 +138,7 @@ def cmd_redo(args) -> None:
     try:
         _redo(args.thread, build_graph(sqlite_saver()), ch)
     finally:
-        _close(ch)
+        _finish(ch)
 
 
 def handle_message(text: str, action: str, args, graph, ch) -> None:
