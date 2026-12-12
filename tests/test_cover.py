@@ -71,3 +71,43 @@ def test_pick_cover_ai_first(monkeypatch):
     monkeypatch.setattr(cover_tool, "_transport", img)
     url, credit = cover_tool.pick_cover("T", ["k"], seed=3)
     assert "seed=3" in url and credit == ""
+
+
+def test_seed_clamped_into_int32(monkeypatch):
+    seen = []
+
+    def h(req):
+        seen.append(int(req.url.params["seed"]))
+        return httpx.Response(200, headers={"content-type": "image/jpeg"})
+    monkeypatch.setattr(cover_tool, "_transport", httpx.MockTransport(h))
+    assert cover_tool.ai_illustration_url("x", 2**40 + 5) != ""
+    assert cover_tool.ai_illustration_url("x", -3) != ""
+    assert all(0 <= s <= 2**31 - 1 for s in seen) and len(seen) == 2
+
+
+def test_free_limit_then_ok_retries_once(monkeypatch):
+    waits, calls = [], []
+    body = {"error": {"code": "FREE_LIMIT", "message": "Free limit reached: 1 image every 45 seconds per IP. Retry after 29s, ..."}}
+
+    def h(req):
+        calls.append(req)
+        if len(calls) == 1:
+            return httpx.Response(402, json=body)
+        return httpx.Response(200, headers={"content-type": "image/jpeg"})
+    monkeypatch.setattr(cover_tool, "_transport", httpx.MockTransport(h))
+    monkeypatch.setattr(cover_tool, "_sleep", waits.append)
+    assert cover_tool.ai_illustration_url("x", 7).startswith("https://image.pollinations.ai/")
+    assert len(calls) == 2 and waits == [31]  # Retry after 29s + 2
+
+
+def test_free_limit_twice_returns_empty(monkeypatch):
+    waits, calls = [], []
+    body = {"error": {"code": "FREE_LIMIT", "message": "no detail here"}}
+
+    def h(req):
+        calls.append(req)
+        return httpx.Response(402, json=body)
+    monkeypatch.setattr(cover_tool, "_transport", httpx.MockTransport(h))
+    monkeypatch.setattr(cover_tool, "_sleep", waits.append)
+    assert cover_tool.ai_illustration_url("x", 7) == ""
+    assert len(calls) == 2 and waits == [47]  # default 45 + 2
