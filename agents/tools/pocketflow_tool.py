@@ -23,6 +23,17 @@ _TITLE_RE = re.compile(r"^#\s+(?:Chapter\s+\d+:\s*)?(.+?)\s*$", re.M)
 
 log = logging.getLogger(__name__)
 
+# Small local models + big repos: keep the crawl tight.
+MAX_FILE_SIZE = 30000
+INCLUDE = [
+    "*.py", "*.rs", "*.ts", "*.tsx", "*.js", "*.jsx", "*.go", "*.java", "*.kt", "*.swift",
+    "*.c", "*.cc", "*.cpp", "*.h", "*.hpp", "*.rb", "*.cs", "README.md",
+]
+EXCLUDE = [
+    "tests/*", "*test*", "docs/*", "examples/*", "node_modules/*", "dist/*", "build/*",
+    ".github/*", "vendor/*", "*.lock", "assets/images/*", "*.min.js",
+]
+
 
 def run_pocketflow(
     repo_url: str,
@@ -45,6 +56,7 @@ def run_pocketflow(
     out.mkdir(parents=True, exist_ok=True)
 
     env = dict(os.environ)
+    env.setdefault("LLM_PROVIDER", "GATEWAY")
     if token := get_settings().github_token:
         env["GITHUB_TOKEN"] = token
     cmd = [
@@ -53,6 +65,9 @@ def run_pocketflow(
         "-n", project,  # explicit: output dir name must match `project` below
         "-o", str(out),
         "--max-abstractions", str(max_abstractions),
+        "-s", str(MAX_FILE_SIZE),
+        "-i", *INCLUDE,
+        "-e", *EXCLUDE,
         "--language", language,
     ]
     try:

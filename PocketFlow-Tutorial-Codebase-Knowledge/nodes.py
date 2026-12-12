@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import yaml
@@ -5,6 +6,37 @@ from pocketflow import Node, BatchNode
 from utils.crawl_github_files import crawl_github_files
 from utils.call_llm import call_llm
 from utils.crawl_local_files import crawl_local_files
+
+log = logging.getLogger(__name__)
+
+
+def truncate_abstractions(items, max_n):
+    """Small models ignore the max; keep the first max_n."""
+    if max_n and len(items) > max_n:
+        log.warning("LLM returned %d abstractions, truncating to %d", len(items), max_n)
+        return items[:max_n]
+    return items
+
+
+def repair_order(raw_entries, n):
+    """Valid chapter order from messy LLM output: drop dupes/out-of-range, append missing in original order."""
+    order, seen = [], set()
+    for entry in raw_entries:
+        try:
+            idx = int(str(entry).split("#")[0].strip())
+        except (ValueError, TypeError):
+            log.warning("dropping unparsable order entry: %r", entry)
+            continue
+        if not (0 <= idx < n) or idx in seen:
+            log.warning("dropping invalid/duplicate order index %s", idx)
+            continue
+        order.append(idx)
+        seen.add(idx)
+    missing = [i for i in range(n) if i not in seen]
+    if missing:
+        log.warning("order missing indices %s; appending", missing)
+        order.extend(missing)
+    return order
 
 
 # Helper to get content for specific file indices
@@ -228,6 +260,7 @@ Format the output as a YAML list of dictionaries:
                 }
             )
 
+        validated_abstractions = truncate_abstractions(validated_abstractions, max_abstraction_num)
         print(f"Identified {len(validated_abstractions)} abstractions.")
         return validated_abstractions
 
@@ -375,25 +408,19 @@ Now, provide the YAML output:
             if not isinstance(rel["label"], str):
                 raise ValueError(f"Relationship label is not a string: {rel}")
 
-            # Validate indices
+            # Validate indices; drop out-of-range instead of raising
             try:
                 from_idx = int(str(rel["from_abstraction"]).split("#")[0].strip())
                 to_idx = int(str(rel["to_abstraction"]).split("#")[0].strip())
-                if not (
-                    0 <= from_idx < num_abstractions and 0 <= to_idx < num_abstractions
-                ):
-                    raise ValueError(
-                        f"Invalid index in relationship: from={from_idx}, to={to_idx}. Max index is {num_abstractions-1}."
-                    )
-                validated_relationships.append(
-                    {
-                        "from": from_idx,
-                        "to": to_idx,
-                        "label": rel["label"],  # Potentially translated label
-                    }
-                )
             except (ValueError, TypeError):
-                raise ValueError(f"Could not parse indices from relationship: {rel}")
+                log.warning("dropping unparsable relationship: %s", rel)
+                continue
+            if not (0 <= from_idx < num_abstractions and 0 <= to_idx < num_abstractions):
+                log.warning("dropping out-of-range relationship: from=%s to=%s", from_idx, to_idx)
+                continue
+            validated_relationships.append(
+                {"from": from_idx, "to": to_idx, "label": rel["label"]}
+            )
 
         print("Generated project summary and relationship details.")
         return {
@@ -495,36 +522,7 @@ Now, provide the YAML output:
         if not isinstance(ordered_indices_raw, list):
             raise ValueError("LLM output is not a list")
 
-        ordered_indices = []
-        seen_indices = set()
-        for entry in ordered_indices_raw:
-            try:
-                if isinstance(entry, int):
-                    idx = entry
-                elif isinstance(entry, str) and "#" in entry:
-                    idx = int(entry.split("#")[0].strip())
-                else:
-                    idx = int(str(entry).strip())
-
-                if not (0 <= idx < num_abstractions):
-                    raise ValueError(
-                        f"Invalid index {idx} in ordered list. Max index is {num_abstractions-1}."
-                    )
-                if idx in seen_indices:
-                    raise ValueError(f"Duplicate index {idx} found in ordered list.")
-                ordered_indices.append(idx)
-                seen_indices.add(idx)
-
-            except (ValueError, TypeError):
-                raise ValueError(
-                    f"Could not parse index from ordered list entry: {entry}"
-                )
-
-        # Check if all abstractions are included
-        if len(ordered_indices) != num_abstractions:
-            raise ValueError(
-                f"Ordered list length ({len(ordered_indices)}) does not match number of abstractions ({num_abstractions}). Missing indices: {set(range(num_abstractions)) - seen_indices}"
-            )
+        ordered_indices = repair_order(ordered_indices_raw, num_abstractions)
 
         print(f"Determined chapter order (indices): {ordered_indices}")
         return ordered_indices  # Return the list of indices
