@@ -11,7 +11,7 @@ import re
 
 from pydantic import BaseModel
 
-from agents import BUDGET, load_prompt, pick_excerpt, run_deep, trim
+from agents import BUDGET, load_prompt, persona, pick_excerpt, run_deep, trim
 from agents.subagents import SUBAGENTS, build_subagents, load_module
 from agents.tools.read_tool import make_read_tools
 from agents.utils import call_llm
@@ -30,7 +30,7 @@ def build_writing_agent(pf: PocketFlowResult, *, session_id: str | None = None):
     return safe_deep_agent(
         model=model,
         tools=tools,
-        system_prompt=load_prompt("writing"),
+        system_prompt=persona("writer") + "\n\n" + load_prompt("writing"),
         subagents=build_subagents(["code_writer", "diagram"], tools, model),
         name="writing",
     )
@@ -60,7 +60,7 @@ def run_writing(
     session_id: str,
 ) -> Draft:
     sid = session_id
-    sys_prompt = load_prompt("writing")
+    sys_prompt = persona("writer") + "\n\n" + load_prompt("writing")
     kw = outline.keyword
     notes = run_deep(
         build_writing_agent(pf, session_id=sid),
@@ -121,7 +121,7 @@ def _section(sec: Section, write, dmod, pf, sid, previous, media, n_media, n_dia
     prev = _prev_section(previous, sec.heading)
     extra = f"Previous version of this section (improve it):\n{prev}\n" if prev else ""
     task = (
-        f"Write the section '{sec.heading}' (do not output the heading). Cover: "
+        f"Write the section '{sec.heading}' (do not output the heading). Tone: {sec.tone}. Cover: "
         + "; ".join(sec.points or [sec.heading])
     )
     out = [f"## {sec.heading}", write(task, query, extra)]

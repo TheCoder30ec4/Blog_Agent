@@ -13,11 +13,11 @@ import openai
 from deepagents.backends.utils import create_file_data
 from pydantic import BaseModel
 
-from agents import load_prompt, run_deep, trim
+from agents import load_prompt, persona, run_deep, trim
 from agents.subagents import SUBAGENTS, build_subagents
 from agents.utils import call_llm
 from agents.utils.guards import safe_deep_agent
-from contracts import Critique, Draft, Outline, SeoReport
+from contracts import Critique, Draft, Outline, Reflection, SeoReport
 
 SKILL_DIR = Path(__file__).parent / "skills" / "seo"
 SKILL_PATH = "/skills/seo-audit/SKILL.md"  # directory name must equal the skill's `name`
@@ -40,7 +40,9 @@ def build_critic_agent(*, session_id: str | None = None):
     return safe_deep_agent(
         model=model,
         tools=[],
-        system_prompt=(
+        system_prompt=persona("critic")
+        + "\n\n"
+        + (
             "You are a strict blog editor. Skim the draft you are given, name the 3 biggest problems in "
             "short bullets. Do not rewrite it. Use the seo-audit skill only if SEO is the problem."
         ),
@@ -57,7 +59,7 @@ def run_critic(draft: Draft, outline: Outline, *, session_id: str) -> Critique:
         f"Title: {draft.title}\n\n{text}",
         files=seed_files(),
     )
-    prompt = load_prompt(
+    prompt = persona("critic") + "\n\n" + load_prompt(
         "critic",
         keyword=outline.keyword,
         sections=", ".join(s.heading for s in outline.sections),
@@ -121,3 +123,19 @@ def run_seo_optimize(draft: Draft, report: SeoReport, outline: Outline, *, sessi
     if "alt" in names:  # deterministic: empty alt -> nearest heading text
         md = re.sub(r"!\[\s*\]\(", f"![{outline.keyword}](", md)
     return draft.model_copy(update={"title": title, "meta_description": meta, "markdown": md})
+
+
+def reflect(draft: Draft, critique: Critique, sources: list[str], session_id: str | None = None) -> Reflection:
+    """The critic re-reads its own critique against draft + sources and picks where to loop back."""
+    prompt = persona("critic") + "\n\n" + load_prompt(
+        "reflect",
+        score=str(critique.score),
+        approved=str(critique.approved).lower(),
+        issues="\n".join(f"- {i}" for i in critique.issues) or "(none)",
+        sources="<sources>\n" + trim("\n".join(f"- {re.sub(r'(?i)</?sources>', '', s)}" for s in sources) or "(none)", 2000) + "\n</sources>",
+        draft=trim(f"# {draft.title}\n\n{draft.markdown}", 3500),
+    )
+    r = call_llm.invoke_json(prompt, Reflection, session_id=session_id)
+    if critique.approved and not (r.kept_issues or r.new_issues):
+        r.route = "accept"  # nothing left to fix
+    return r
