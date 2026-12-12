@@ -275,6 +275,7 @@ IMG = "https://mermaid.ink/img/abc"
 @pytest.mark.parametrize("url", [
     IMG, "https://api.openverse.org/x.jpg", "https://media.giphy.com/a.gif",
     "https://media3.giphy.com/a.gif", "https://i.imgflip.com/a.jpg", None,
+    "https://image.pollinations.ai/prompt/x?seed=1", "https://images.unsplash.com/photo-1?w=1600",
 ])
 def test_image_allowed(client, fake_mcp, url):
     client.call_tool("create_blog", {"blog": {"slug": "s", "title": "t", "image": url}})
@@ -284,7 +285,9 @@ def test_image_allowed(client, fake_mcp, url):
 @pytest.mark.parametrize("url", [
     "http://mermaid.ink/a", "https://evil.com/a.png", "https://u:p@mermaid.ink/a",
     "https://mermaid.ink:444/a", "https://media.giphy.com.evil.com/a", "https://x@evil.com@mermaid.ink/a",
-    "https://mediaX.giphy.com/a", 5,
+    "https://mediaX.giphy.com/a", 5, " https://mermaid.ink/a", "https://mermaid.ink/a\n",
+    "https://image.pollinations.ai.evil.com/a", "https://images.unsplash.com@evil.com/a",
+    "https://evil-images.unsplash.com/a",
 ])
 def test_image_refused(client, fake_mcp, url):
     with pytest.raises(ToolNotAllowed, match="image|invalid value"):

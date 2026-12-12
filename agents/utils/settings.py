@@ -35,6 +35,7 @@ class Settings:
     giphy_api_key: str = _s("GIPHY_API_KEY", secret=True)
     imgflip_user: str = _s("IMGFLIP_USER")
     imgflip_api_key: str = _s("IMGFLIP_API_KEY", secret=True)
+    unsplash_access_key: str = _s("UNSPLASH_ACCESS_KEY", secret=True)
     imgflip_pass: str = _s("IMGFLIP_PASS", secret=True)
 
     def redact(self) -> dict[str, str]:
