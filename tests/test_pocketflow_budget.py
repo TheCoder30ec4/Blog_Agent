@@ -111,3 +111,27 @@ def test_clone_token_not_in_argv(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pt.subprocess, "run", boom)
     assert pt._shallow_clone("https://github.com/o/r", tmp_path / "src", None) is False
+
+
+def test_readme_always_selected_any_case_and_size(pf, tmp_path):
+    nodes, crawl = pf
+    (tmp_path / "readme.rst").write_text("R" * 100000)  # over size limit, odd case/ext
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("x = 1")
+    files = list(
+        crawl.crawl_local_files(
+            str(tmp_path), include_patterns=pt.INCLUDE, exclude_patterns=pt.EXCLUDE, max_file_size=30000
+        )["files"].items()
+    )
+    assert not any(p.lower().startswith("readme") for p, _ in files)  # crawl dropped it
+    chosen = nodes.select_files(files, 40, 60000, nodes.find_root_readme(str(tmp_path)))
+    assert chosen[0][0] == "readme.rst" and len(chosen[0][1]) == 60000 // 4
+
+
+def test_core_code_beats_config_and_stubs(pf):
+    nodes, _ = pf
+    names = ["vite.config.ts", "src/novnc.d.ts", "tsconfig.json", "yarn.lock", "src/main.tsx", "server/index.ts", "util.ts"]
+    paths = [p for p, _ in nodes.select_files([(p, "x") for p in names], 40, 60000)]
+    assert set(paths[:2]) == {"src/main.tsx", "server/index.ts"}
+    assert paths.index("util.ts") < paths.index("vite.config.ts")
+    assert paths.index("util.ts") < paths.index("src/novnc.d.ts")
