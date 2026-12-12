@@ -1,0 +1,169 @@
+"""Shared pydantic models and the LangGraph state for the blog pipeline."""
+
+from __future__ import annotations
+
+from typing import Literal, TypedDict
+
+from pydantic import BaseModel, Field
+
+__all__ = [
+    "BlogState",
+    "Chapter",
+    "Critique",
+    "Draft",
+    "MediaItem",
+    "Outline",
+    "PocketFlowResult",
+    "PublishResult",
+    "RepoCandidate",
+    "ResearchBrief",
+    "ReviewDecision",
+    "Section",
+    "SeoCheck",
+    "SeoReport",
+    "TopicIdea",
+]
+
+
+class RepoCandidate(BaseModel):
+    name: str
+    full_name: str
+    url: str
+    description: str = ""
+    stars: int = 0
+    forks: int = 0
+    pushed_at: str = ""
+    language: str = ""
+    open_issues: int = 0
+    good_first_issues: int = 0
+    help_wanted_issues: int = 0
+    has_contributing: bool = False
+    has_license: bool = False
+    readme_chars: int = 0
+    score: float = 0.0
+    reasons: list[str] = Field(default_factory=list)
+
+
+class Chapter(BaseModel):
+    index: int
+    title: str
+    path: str
+    content: str
+    mermaid: list[str] = Field(default_factory=list)
+
+
+class PocketFlowResult(BaseModel):
+    project: str
+    output_dir: str
+    index_md: str
+    chapters: list[Chapter] = Field(default_factory=list)
+    diagram_urls: list[str] = Field(default_factory=list)
+
+
+class TopicIdea(BaseModel):
+    title: str
+    concept: str
+    references: list[str] = Field(default_factory=list)
+    why: str = ""
+    angle: str = ""
+
+
+class ResearchBrief(BaseModel):
+    ideas: list[TopicIdea]
+    chosen: TopicIdea
+    key_facts: list[str] = Field(default_factory=list)
+
+
+class Section(BaseModel):
+    heading: str
+    points: list[str] = Field(default_factory=list)
+    needs_code: bool = False
+    needs_diagram: bool = False
+    needs_media: bool = False
+
+
+class Outline(BaseModel):
+    title: str
+    slug: str
+    keyword: str
+    secondary_keywords: list[str] = Field(default_factory=list)
+    audience: str = ""
+    sections: list[Section]
+    target_words: int = 1500
+    media_queries: list[str] = Field(default_factory=list)
+
+
+class Draft(BaseModel):
+    title: str
+    slug: str
+    markdown: str
+    meta_description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    version: int = 1
+
+
+class Critique(BaseModel):
+    score: int = Field(ge=0, le=10)
+    approved: bool
+    issues: list[str] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+
+
+class MediaItem(BaseModel):
+    kind: Literal["photo", "gif", "meme", "diagram"]
+    url: str
+    alt: str = ""
+    credit: str = ""
+    license: str = ""
+    source: str = ""
+    placement_hint: str = ""
+
+
+class SeoCheck(BaseModel):
+    name: str
+    passed: bool
+    detail: str = ""
+
+
+class SeoReport(BaseModel):
+    score: int = Field(ge=0, le=100)
+    checks: list[SeoCheck] = Field(default_factory=list)
+    title: str = ""
+    meta_description: str = ""
+    slug: str = ""
+    keywords: list[str] = Field(default_factory=list)
+    fixes_applied: list[str] = Field(default_factory=list)
+
+
+class ReviewDecision(BaseModel):
+    action: Literal["approve", "changes", "stop"]
+    feedback: str = ""
+
+
+class PublishResult(BaseModel):
+    site_id: str
+    site_url: str
+    devto_url: str | None = None
+    hashnode_url: str | None = None
+    sitemap_refreshed: bool = False
+
+
+class BlogState(TypedDict, total=False):
+    thread_id: str
+    repo_hint: str
+    candidates: list[RepoCandidate]
+    repo: RepoCandidate
+    pocketflow: PocketFlowResult
+    research: ResearchBrief
+    outline: Outline
+    draft: Draft
+    critique: Critique
+    critic_rounds: int
+    media: list[MediaItem]
+    seo: SeoReport
+    preview_url: str
+    site_draft_id: str
+    review: ReviewDecision
+    publish: PublishResult
+    errors: list[str]
+    status: str

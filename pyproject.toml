@@ -6,6 +6,27 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "deepagents>=0.7.46",
+    "gitpython>=3.2.1",
+    "httpx>=0.29.0",
     "langchain>=1.5.2",
+    "langchain-mcp-adapters>=0.3.2",
+    "langchain-openai>=1.8.9",
+    "langgraph-checkpoint-sqlite>=3.2.0",
+    "markdown>=3.11.4",
+    "neonize>=0.12.4",
+    "openai>=3.68.0",
+    "pathspec>=1.1.1",
+    "pocketflow>=0.0.3",
     "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: hits the real LLM gateway (run with -m live)"]
