@@ -8,7 +8,7 @@ from pathlib import Path
 
 from agents.tools.whatsapp_tool import NullChannel, Reply, WhatsAppChannel, parse_reply
 from agents.utils.settings import REPO_ROOT, get_settings
-from workflow import build_graph, drive, new_thread_id, resume_pipeline, run_pipeline, sqlite_saver
+from workflow import build_graph, drain, drive, new_thread_id, resume_pipeline, run_pipeline, sqlite_saver
 
 SESSION = REPO_ROOT / "runs" / ".whatsapp" / "session.db"
 
@@ -21,6 +21,8 @@ class ConsoleChannel(NullChannel):
         print(f"[bot] {text}\n")
 
     def wait_for_reply(self, timeout_s: float) -> Reply | None:
+        if timeout_s == 0:  # drain probe: never block on stdin
+            return None
         try:
             return parse_reply(input("[you] "))
         except EOFError:
@@ -78,6 +80,7 @@ def cmd_serve(args) -> None:
 def cmd_resume(args) -> None:
     ch, graph = _open_channel(), build_graph(sqlite_saver())
     inj = {"channel": ch, "owner": get_settings().whatsapp_owner_number}
+    drain(ch)  # stale messages answer earlier questions
     drive(graph, args.thread, resume_pipeline(args.thread, args.reply, graph=graph, **inj), **inj)
 
 

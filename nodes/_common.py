@@ -60,9 +60,10 @@ def sid(state) -> str:
     return state.get("thread_id") or "default"
 
 
-def fail(state, config, msg: str, *, notify: str | None = None) -> dict:
-    """Record error, tell the owner, end the run (routers stop on status=failed)."""
-    say(config, notify or f"❌ {msg}")
+def fail(state, config, msg: str, *, exc: Exception | None = None, stage: str = "Run", notify: str | None = None) -> dict:
+    """Record error (full text -> errors/log), tell the owner only the class (no raw exception text)."""
+    log.error(msg)
+    say(config, notify or f"❌ {stage} failed{f' ({type(exc).__name__})' if exc else ''}. Details are in the run logs.")
     return {"errors": [*state.get("errors", []), msg], "status": "failed"}
 
 

@@ -241,22 +241,121 @@ def test_fill_placeholders_removes_media_without_item():
     assert "{{" not in fill_placeholders("a\n\n![x]({{media:3}})\n\nb", [])
 
 
-def test_repo_choice_timeout_picks_first(h):
-    ch = NullChannel([None])  # wait_for_reply times out once, then review: stop
-    ch.replies.append(Reply("stop", "stop"))
+class StageChannel(NullChannel):
+    """Models a real inbox: `stale_on` pushes replies when a status text is sent (they sit queued, as if the
+    owner typed early); `fresh` replies are only delivered by a blocking wait (timeout > 0), i.e. after a drain."""
+
+    def __init__(self, fresh=(), stale_on=None):
+        super().__init__()
+        self.fresh, self.stale_on = list(fresh), dict(stale_on or {})
+
+    def send_text(self, text):
+        super().send_text(text)
+        for key in [k for k in self.stale_on if k in text]:
+            self.replies.extend(self.stale_on.pop(key))
+
+    def wait_for_reply(self, timeout_s):
+        if self.replies:
+            return self.replies.pop(0)
+        return self.fresh.pop(0) if timeout_s and self.fresh else None
+
+    @property
+    def text(self):
+        return "\n".join(t for k, t in self.sent if k == "text")
+
+
+def _drive(h, tid, ch, **kw):
     inj = {**h.inj, "channel": ch}
-    res = run_pipeline("t2", graph=h.graph, **inj)
-    drive(h.graph, "t2", res, **inj)
+    res = run_pipeline(tid, graph=h.graph, **inj, **kw)
+    return drive(h.graph, tid, res, **inj)
+
+
+def test_repo_choice_timeout_picks_first(h):
+    ch = StageChannel(fresh=[None, Reply("stop", "stop")])  # repo wait times out once, then review: stop
+    _drive(h, "t2", ch)
     assert h.cloned == ["https://github.com/octo/alpha"]
 
 
 def test_drive_review_loop_changes_then_approve(h):
-    ch = NullChannel([parse_reply("2"), parse_reply("changes: more code"), parse_reply("status"), parse_reply("approve")])
-    inj = {**h.inj, "channel": ch}
-    res = run_pipeline("t3", graph=h.graph, **inj)
-    drive(h.graph, "t3", res, **inj)
+    ch = StageChannel(fresh=[parse_reply(x) for x in ("2", "changes: more code", "status", "approve")])
+    _drive(h, "t3", ch)
     assert "more code" in h.writes[1]["feedback"] and h.mcp.names.count("publish_blog") == 1
-    assert any("Status:" in t for k, t in ch.sent if k == "text")
+    assert "Status:" in ch.text
+
+
+def test_stale_approve_queued_during_seo_does_not_publish(h):
+    ch = StageChannel(fresh=[parse_reply("stop")], stale_on={"SEO pass": [parse_reply("approve")]})
+    _drive(h, "t4", ch, repo_hint="https://github.com/octo/delta")
+    h.no_publish()
+    assert "Ignored 1 earlier message(s)" in ch.text and "Draft v1" in ch.text  # drain notice
+    assert not h.devto and not h.hashnode
+
+
+def test_stale_approve_for_v1_queued_during_revision_does_not_publish_v2(h):
+    ch = StageChannel(
+        fresh=[parse_reply("changes: shorter"), parse_reply("stop")],
+        stale_on={"Draft v2 ready": [parse_reply("approve")]},
+    )
+    _drive(h, "t5", ch, repo_hint="https://github.com/octo/delta")
+    h.no_publish()
+    assert "Ignored 1 earlier message(s) — please reply to Draft v2" in ch.text
+
+
+def test_publish_refuses_version_mismatch_and_returns_to_review(h):
+    from contracts import ReviewDecision
+    from nodes.publish_node import publish_node
+
+    st = {"draft": Draft(title="t", slug="s", markdown="x", version=2), "site_draft_id": "b1",
+          "review": ReviewDecision(action="approve", feedback="approved draft v1")}
+    out = publish_node(st, {"configurable": {"channel": h.channel, "website": h.site}})
+    assert out["status"] == "awaiting_review" and out["review"] is None
+    h.no_publish()
+
+
+def test_approve_at_repo_choice_gets_hint_and_is_not_carried_forward(h):
+    ch = StageChannel(fresh=[parse_reply("approve"), parse_reply("2"), parse_reply("stop")])
+    _drive(h, "t6", ch)
+    assert "Please reply 1, 2 or 3" in ch.text and h.cloned == ["https://github.com/octo/beta"]
+    h.no_publish()
+
+
+def test_stale_messages_at_repo_choice_are_drained(h):
+    ch = StageChannel(fresh=[parse_reply("1"), parse_reply("stop")])
+    ch.replies.append(parse_reply("approve"))  # queued before the repo question is asked
+    _drive(h, "t7", ch)
+    assert "Ignored 1 earlier message(s) — please reply 1, 2 or 3" in ch.text
+    h.no_publish()
+
+
+def test_resume_approve_at_repo_choice_is_ignored(h):
+    h.start()
+    res = h.reply("approve")
+    assert _kind(res) == "repo" and not h.cloned
+    h.no_publish()
+
+
+def test_review_decision_records_approved_version(h):
+    h.to_review()
+    h.reply("changes: x")
+    h.reply("approve")
+    assert h.state()["review"].feedback == "approved draft v2"
+
+
+def test_existing_site_draft_with_same_slug_is_reused(h):
+    h.mcp.responses["list_items"] = [{"id": "x9", "slug": "sample-flows"}]
+    h.to_review()
+    assert "create_blog" not in h.mcp.names and h.state()["site_draft_id"] == "x9"
+
+
+def test_raw_exception_text_never_sent_to_whatsapp(h, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("SECRET-BODY-123")
+
+    monkeypatch.setattr("nodes.publish_node.post_devto", boom)
+    h.to_review()
+    h.reply("approve")
+    assert "SECRET-BODY-123" not in h.texts and "devto failed" in h.texts
+    assert any("SECRET-BODY-123" in e for e in h.state()["errors"])
 
 
 def test_repo_hint_skips_choice_and_dry_run_skips_publish(h):

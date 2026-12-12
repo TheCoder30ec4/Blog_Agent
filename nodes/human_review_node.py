@@ -1,9 +1,15 @@
-"""Push draft to the site as a draft, send a preview, wait for the owner's decision.
+"""Save the draft on the site, send a preview, wait for the owner's decision.
 
-Split in two nodes so the interrupt() re-run on resume doesn't repeat the side effects.
+Three nodes so interrupt() re-runs on resume don't repeat side effects, and the site draft id is
+checkpointed as soon as the draft exists (no orphan drafts after a crash).
+
+The decision is bound to the draft version the owner saw: an approve records "approved draft vN" in
+ReviewDecision.feedback and publish_node refuses unless N == state.draft.version.
 """
 
 from __future__ import annotations
+
+import re
 
 import httpx
 from langgraph.types import interrupt
@@ -17,42 +23,65 @@ from contracts import BlogState, ReviewDecision
 from ._common import fail, say, sid, website
 
 _SITE_ERRORS = (RuntimeError, ValueError, ToolNotAllowed, httpx.HTTPError)
+_APPROVED = re.compile(r"approved draft v(\d+)")
 
 
-def review_prepare_node(state: BlogState, config) -> dict:
+def approved_version(rv: ReviewDecision | None) -> int | None:
+    m = _APPROVED.fullmatch(rv.feedback) if rv and rv.action == "approve" else None
+    return int(m.group(1)) if m else None
+
+
+def review_save_node(state: BlogState, config) -> dict:
     d, seo = state["draft"], state["seo"]
     try:
         site = website(config)
-        if bid := state.get("site_draft_id"):
+        bid = state.get("site_draft_id")
+        if not bid:  # reuse an existing draft with this slug instead of creating a duplicate
+            bid = next((str(b.get("id") or b["slug"]) for b in site.list_blogs() if b.get("slug") == d.slug), None)
+        if bid:
             site.update_blog_draft(bid, d, seo)
         else:
             bid = site.create_blog_draft(d, seo)
     except _SITE_ERRORS as e:
-        return fail(state, config, f"saving site draft failed: {type(e).__name__}: {e}")
+        return fail(state, config, f"saving site draft failed: {type(e).__name__}: {e}", exc=e, stage="Saving the site draft")
+    return {"site_draft_id": bid, "status": "draft_saved"}
+
+
+def review_prepare_node(state: BlogState, config) -> dict:
+    d, seo = state["draft"], state["seo"]
     preview = create_preview(d, seo, state.get("media", []), sid(state), token=get_settings().github_token or None)
     crit = state.get("critique")
     say(
         config,
         f"📝 Draft v{d.version} ready for review: {d.title}\n{preview}\n"
         f"SEO {seo.score}/100 | Critic {f'{crit.score}/10' if crit else 'n/a'}\n"
-        "Reply: approve / changes: <what to change> / stop",
+        f"Reply to Draft v{d.version}: approve / changes: <what to change> / stop",
     )
-    return {"site_draft_id": bid, "preview_url": preview, "status": "awaiting_review"}
+    return {"preview_url": preview, "status": "awaiting_review"}
 
 
 def human_review_node(state: BlogState, config) -> dict:
-    payload = {"kind": "review", "preview_url": state.get("preview_url", "")}
+    ver = state["draft"].version
+    payload = {"kind": "review", "draft_version": ver, "site_draft_id": state.get("site_draft_id", ""),
+               "preview_url": state.get("preview_url", "")}
     while True:
-        r = parse_reply(str(interrupt(payload)))
+        v = interrupt(payload)
+        text, seen = (str(v.get("text", "")), v.get("draft_version")) if isinstance(v, dict) else (str(v), None)
+        if seen is not None and seen != ver:  # reply was meant for another draft
+            say(config, f"Ignored a reply for Draft v{seen}; please reply to Draft v{ver}.")
+            continue
+        r = parse_reply(text)
         if r.action in ("approve", "changes", "stop"):
             break
-        say(config, "Reply: approve / changes: <what to change> / stop")
-    decision = ReviewDecision(action=r.action, feedback=r.text if r.action == "changes" else "")
+        say(config, f"Reply to Draft v{ver}: approve / changes: <what to change> / stop")
     if r.action == "stop":
         say(config, "🛑 Stopped. Nothing published (draft stays on the site as unpublished).")
-        return {"review": decision, "status": "stopped"}
-    say(config, "✅ Approved, publishing…" if r.action == "approve" else "🔁 Revising with your feedback…")
-    return {"review": decision, "status": "reviewed"}
+        return {"review": ReviewDecision(action="stop"), "status": "stopped"}
+    if r.action == "approve":
+        say(config, f"✅ Draft v{ver} approved, publishing…")
+        return {"review": ReviewDecision(action="approve", feedback=f"approved draft v{ver}"), "status": "reviewed"}
+    say(config, "🔁 Revising with your feedback…")
+    return {"review": ReviewDecision(action="changes", feedback=r.text), "status": "reviewed"}
 
 
 def after_review(state: BlogState) -> str:

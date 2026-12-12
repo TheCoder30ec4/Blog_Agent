@@ -46,7 +46,7 @@ def select_repo_node(state: BlogState, config) -> dict:
         try:
             repo = candidate_from_url(hint)
         except ValueError as e:
-            return fail(state, config, str(e))
+            return fail(state, config, str(e), exc=e, stage="Repo selection", notify="❌ Not a valid public GitHub repo URL.")
         say(config, f"📦 Using {repo.full_name}")
         return {"repo": repo, "status": "repo_selected"}
     say(config, "🔎 Ranking your repos…")
@@ -56,7 +56,7 @@ def select_repo_node(state: BlogState, config) -> dict:
             existing |= {str(b.get("slug", "")), str(b.get("title", ""))}
         cands = rank_repos(_github_owner(config), get_settings().github_token or None, existing - {""}, 3)
     except (httpx.HTTPError, ValueError, KeyError, RuntimeError) as e:
-        return fail(state, config, f"repo ranking failed: {type(e).__name__}: {e}")
+        return fail(state, config, f"repo ranking failed: {type(e).__name__}: {e}", exc=e, stage="Repo ranking")
     if not cands:
         return fail(state, config, "no eligible repos found")
     lines = [f"{i}) {c.full_name} (★{c.stars}) - {'; '.join(c.reasons[:3])}" for i, c in enumerate(cands, 1)]
@@ -72,7 +72,7 @@ def choose_repo_node(state: BlogState, config) -> dict:
         r = parse_reply(str(interrupt(payload)))
         if r.action == "choose" and r.choice and r.choice <= len(cands):
             break
-        say(config, f"Reply with a number 1-{len(cands)}.")
+        say(config, f"Please reply {', '.join(map(str, range(1, len(cands) + 1)))} to pick a repo.")
     repo = cands[r.choice - 1]
     say(config, f"📦 Picked {repo.full_name}")
     return {"repo": repo, "status": "repo_selected"}

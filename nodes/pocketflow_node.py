@@ -23,7 +23,7 @@ def pocketflow_node(state: BlogState, config) -> dict:
     try:
         pf = run_pocketflow(repo.url, out)
     except (RuntimeError, ValueError, OSError) as e:
-        return fail(state, config, f"pocketflow failed: {e}")
+        return fail(state, config, f"pocketflow failed: {e}", exc=e, stage="PocketFlow")
     finally:
         if prev is None:
             os.environ.pop("BLOG_AGENT_SESSION_ID", None)

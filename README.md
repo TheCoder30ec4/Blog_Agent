@@ -66,6 +66,7 @@ Only the owner number is listened to; messages from anyone else are ignored.
 
 - The website client is allowlisted (list/get/create/update draft, settings, sitemap). `publish_blog` is reachable only through `publish_approved(blog_id, ReviewDecision)`, which raises unless the decision is `approve`. Drafts are always saved unpublished.
 - The graph routes to `publish` only from an `approve` decision, and the publish node re-checks it.
+- Approval is bound to the draft version you were shown ("approved draft vN"). Messages queued before a question are discarded ("Ignored N earlier message(s)"), so a stale `approve` can never publish a draft you did not see; publish refuses if the approved version differs from the current draft.
 - Dry-run never publishes. Cross-post failures are logged and reported, and never block the site publish.
 - Secrets come from env/`.env` only and are never printed.
 
