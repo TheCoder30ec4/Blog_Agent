@@ -109,3 +109,27 @@ Each: `def <name>_node(state: BlogState, config) -> dict` returning a PARTIAL st
 - `null_channel`: records `.sent`, scripted `.replies`.
 - `@pytest.mark.live` tests are skipped unless `-m live`; they use the real env (`BLOG_AGENT_ENV`).
 - Non-live tests get a hermetic env (fake gateway, no real secrets) automatically.
+
+## M2 additions
+
+```python
+# agents/tools/web_research_tool.py
+search(q: str, n: int = 5) -> list[SearchResult]
+fetch(url: str) -> WebPage          # raises UnsafeURLError(ValueError) on SSRF: non-http(s), private/loopback/
+                                    # link-local/multicast/reserved IPs (also after redirects), >2 MB, >20 s
+research_topic(source: Source) -> WebResearch
+# agents/tools/media_tool.py
+keywords(q: str) -> list[str]
+# agents/tools/crosspost_tool.py
+update_devto(article: str, draft: Draft, canonical_url: str, api_key: str | None) -> str | None
+    # article = id or dev.to URL; PUT /api/articles/{id}
+# agents/research_agent.py
+research_topic(web: WebResearch, session_id: str | None = None) -> ResearchBrief
+    # grounded only in fetched pages; references = page URLs
+# agents/critic_agent.py
+reflect(draft: Draft, critique: Critique, sources: list[str], session_id: str | None = None) -> Reflection
+```
+
+New state keys: `source`, `web_research`, `reflection`, `reflection_rounds`. `Section.tone` defaults to "serious".
+
+Note: blog images may only use hosts mermaid.ink, api.openverse.org, media*.giphy.com, i.imgflip.com (site CSP).
