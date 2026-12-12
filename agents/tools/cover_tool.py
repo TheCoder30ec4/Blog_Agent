@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import time
 import zlib
 from urllib.parse import quote
 
@@ -14,7 +16,11 @@ from agents.utils.settings import get_settings
 log = logging.getLogger(__name__)
 _STYLE = "warm sunset palette, clean flat vector style, no text, no letters, no logos"
 _UTM = "?utm_source=blog_agent&utm_medium=referral"
+_MAX_SEED = 2**31  # Pollinations rejects seeds outside non-negative int32
+_DEFAULT_WAIT = 45  # s, used when the 402/429 body has no "Retry after Ns"
+_RETRY_AFTER = re.compile(r"Retry after (\d+)s")
 _transport: httpx.BaseTransport | None = None  # tests only
+_sleep = time.sleep  # tests only: monkeypatch to skip waits
 
 
 def _clean(s: str) -> str:
@@ -28,12 +34,29 @@ def illustration_prompt(title: str, keywords: list[str]) -> str:
     return head + subject[:room].rstrip(" ,") + tail
 
 
+def _rate_limited(r: httpx.Response) -> bool:
+    if r.status_code == 429:
+        return True
+    if r.status_code != 402:
+        return False
+    try:
+        return json.loads(r.text).get("error", {}).get("code") == "FREE_LIMIT"
+    except (ValueError, AttributeError):
+        return False
+
+
 def ai_illustration_url(prompt: str, seed: int) -> str:
     url = (f"https://image.pollinations.ai/prompt/{quote(prompt)}"
-           f"?width=1600&height=900&nologo=true&seed={seed}&model=flux")
+           f"?width=1600&height=900&nologo=true&seed={seed % _MAX_SEED}&model=flux")
     try:
         with httpx.Client(timeout=90, transport=_transport, follow_redirects=True) as c:
             r = c.get(url)
+            if _rate_limited(r):  # free tier: 1 image / 45 s per IP, retry once
+                m = _RETRY_AFTER.search(r.text)
+                wait = int(m.group(1)) if m else _DEFAULT_WAIT
+                log.info("pollinations rate limited, retry in %ss", wait)
+                _sleep(min(wait + 2, 60))
+                r = c.get(url)
         if r.status_code == 200 and r.headers.get("content-type", "").lower().startswith("image/"):
             return url
         log.warning("pollinations: status %s", r.status_code)
@@ -74,7 +97,7 @@ def unsplash_url(keywords: list[str] | str, access_key: str) -> tuple[str, str]:
 
 def pick_cover(title: str, keywords: list[str], seed: int | None = None) -> tuple[str, str]:
     if seed is None:
-        seed = zlib.crc32(title.encode())
+        seed = zlib.crc32(title.encode()) % _MAX_SEED
     if url := ai_illustration_url(illustration_prompt(title, keywords), seed):
         return url, ""
     return unsplash_url(keywords or [title], get_settings().unsplash_access_key)
