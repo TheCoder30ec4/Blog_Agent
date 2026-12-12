@@ -1,5 +1,7 @@
 version: 2
 updates:
+  # Root project only (pyproject.toml / uv.lock). The vendored
+  # PocketFlow-Tutorial-Codebase-Knowledge/ is intentionally not scanned.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:

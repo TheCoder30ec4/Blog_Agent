@@ -1,0 +1,41 @@
+title = "Blog_Agent gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "llm-gateway-key"
+description = "Project LLM gateway key (sk-local-...)"
+regex = '''sk-local-[A-Za-z0-9_-]{16,}'''
+keywords = ["sk-local-"]
+
+[[rules]]
+id = "openai-project-key"
+description = "OpenAI project key"
+regex = '''sk-proj-[A-Za-z0-9_-]{20,}'''
+keywords = ["sk-proj-"]
+
+[[rules]]
+id = "cf-access-client-secret"
+description = "Cloudflare Access client secret (64 hex)"
+regex = '''(?i)cf[-_]access[-_]client[-_]secret['"]?\s*[:=]\s*['"]?[0-9a-f]{64}'''
+keywords = ["client"]
+
+[[rules]]
+id = "website-mcp-token"
+description = "Website MCP API token assignment"
+regex = '''(?i)website_mcp_api_token\s*=\s*\S{16,}'''
+keywords = ["website_mcp_api_token"]
+
+# Value-only allowlist. No `paths` on purpose: in gitleaks 8.28 a paths entry
+# hides the whole file regardless of regexes.
+[[allowlists]]
+description = "Known fake/placeholder values"
+regexTarget = "match"
+regexes = [
+  '''sk-test-secret''',
+  '''tok-SECRET-123''',
+  '''fake[-_a-z0-9]+''',
+  '''<[A-Z_]+>''',
+  '''sk-your[_-][a-z_]*key[_-]?here''',
+]
