@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -12,6 +13,8 @@ from contracts import Draft
 log = logging.getLogger(__name__)
 
 DEVTO_URL = "https://dev.to/api/articles"
+_DEVTO_ME_URL = "https://dev.to/api/articles/me/all"
+_DEVTO_MAX_PAGES = 20  # ponycave: 20k own articles cap — raise if the blog outgrows it
 HASHNODE_URL = "https://gql.hashnode.com"
 _TIMEOUT = 30.0
 
@@ -72,3 +75,47 @@ def post_hashnode(draft: Draft, canonical_url: str, *, token: str | None,
         msg = "; ".join(str(e.get("message", e)) for e in body["errors"])
         raise RuntimeError(f"hashnode GraphQL error: {msg[:300]}")
     return body["data"]["publishPost"]["post"]["url"]
+
+
+def _devto_id(article: str, api_key: str) -> int:
+    """Numeric id as-is; dev.to URL resolved by scanning own articles (paged) for the same path."""
+    ref = article.strip()
+    if re.fullmatch(r"[0-9]+", ref):
+        return int(ref)
+    u = urlsplit(ref)
+    if u.scheme != "https" or u.hostname != "dev.to":
+        raise ValueError("article must be a numeric dev.to id or a https://dev.to/ URL")
+    want = u.path.rstrip("/")
+    for page in range(1, _DEVTO_MAX_PAGES + 1):
+        r = httpx.get(_DEVTO_ME_URL, params={"page": page, "per_page": 1000},
+                      headers={"api-key": api_key}, timeout=_TIMEOUT)
+        if r.status_code >= 400:
+            raise RuntimeError(f"devto HTTP {r.status_code} listing articles")
+        rows = r.json()
+        if not rows:
+            break
+        for row in rows:
+            if urlsplit(str(row.get("url") or "")).path.rstrip("/") == want:
+                return int(row["id"])
+    raise RuntimeError("devto article not found for url")
+
+
+def update_devto(article: str, draft: Draft, canonical_url: str, api_key: str | None) -> str | None:
+    """Update an existing dev.to article in place (PUT). None = no api key, skipped."""
+    if not api_key:
+        log.info("devto update: no api key, skipping")
+        return None
+    aid = _devto_id(article, api_key)
+    payload = {
+        "article": {
+            "title": draft.title,
+            "body_markdown": draft.markdown,
+            "description": draft.meta_description,
+            "tags": _tags(draft.tags),
+            "canonical_url": canonical_url,
+        }
+    }
+    r = httpx.put(f"{DEVTO_URL}/{aid}", json=payload, headers={"api-key": api_key}, timeout=_TIMEOUT)
+    if r.status_code >= 400:
+        raise RuntimeError(f"devto update HTTP {r.status_code}: {r.text[:300]}")
+    return r.json().get("url")
