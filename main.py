@@ -1,7 +1,8 @@
+import os
+
 from deepagents import create_deep_agent
-from langchain_openai import ChatOpenAI
-import os 
 from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
 
 load_dotenv()  # Load environment variables from .env file if present
 
@@ -14,7 +15,7 @@ def web_search_tool(query: str) -> str:
     """
     # Implement your web search logic here
     print(f"Searching the web for: {query}")
-    return f"Weather at hyderabad is 30 degrees Celsius"  # Replace with actual search results
+    return "Weather at hyderabad is 30 degrees Celsius"  # Replace with actual search results
 
 model = ChatOpenAI(
     base_url="https://llm-gateway.ch-varun.xyz/v1",

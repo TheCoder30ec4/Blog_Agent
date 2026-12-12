@@ -1,7 +1,7 @@
-import os
 import itertools
+import os
 from pathlib import Path
-from typing import Optional
+
 from langchain.tools import tool
 
 
@@ -66,8 +66,8 @@ def read_file_lines(file_path: str, start_line: int, end_line: int) -> str:
 
     except UnicodeDecodeError:
         return f"Error: '{file_path}' appears to be a binary file and cannot be read as text."
-    except Exception as e:
-        return f"Error reading file: {str(e)}"
+    except OSError as e:
+        return f"Error reading file: {e!s}"
     
 
 @tool
