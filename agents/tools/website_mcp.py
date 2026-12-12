@@ -206,13 +206,14 @@ def _as_list(res: Any) -> list:
 
 
 _BLOG_FIELDS = frozenset({"slug", "title", "excerpt", "tags", "content", "image"})
-_IMAGE_HOST = re.compile(r"(mermaid\.ink|api\.openverse\.org|media(\d+)?\.giphy\.com|i\.imgflip\.com)")
+_IMAGE_HOST = re.compile(r"(mermaid\.ink|api\.openverse\.org|media([0-9]+)?\.giphy\.com|i\.imgflip\.com"
+                        r"|image\.pollinations\.ai|images\.unsplash\.com)")
 
 
 def _image_ok(v: Any) -> bool:
     if v is None:
         return True
-    if not isinstance(v, str):
+    if not isinstance(v, str) or v != v.strip():
         return False
     try:
         u = urlparse(v)
