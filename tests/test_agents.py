@@ -544,7 +544,7 @@ def _draft():
 
 
 def _prose(md):
-    md = _re.sub(r"```.*?```", "", md, flags=re.S)
+    md = _re.sub(r"```.*?```", "", md, flags=_re.S)
     return sum(len(x.split()) for x in md.splitlines() if x.strip() and not x.startswith(("#", "!", "*Photo")))
 
 
