@@ -43,6 +43,8 @@ def crawl_local_files(
     for root, dirs, files in os.walk(directory):
         # Filter directories using .gitignore and exclude_patterns early
         excluded_dirs = set()
+        if ".git" in dirs:
+            dirs.remove(".git")
         for d in dirs:
             dirpath_rel = os.path.relpath(os.path.join(root, d), directory)
 
@@ -52,7 +54,8 @@ def crawl_local_files(
 
             if exclude_patterns:
                 for pattern in exclude_patterns:
-                    if fnmatch.fnmatch(dirpath_rel, pattern) or fnmatch.fnmatch(d, pattern):
+                    if (fnmatch.fnmatch(dirpath_rel, pattern) or fnmatch.fnmatch(d, pattern)
+                            or fnmatch.fnmatch(dirpath_rel + "/", pattern)):
                         excluded_dirs.add(d)
                         break
 

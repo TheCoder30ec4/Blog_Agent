@@ -51,6 +51,37 @@ def get_content_for_indices(files_data, indices):
     return content_map
 
 
+_ENTRY = {"main", "index", "app", "server", "cli", "lib", "mod", "cmd"}
+_CORE = ("src", "lib", "core", "server", "app")
+
+
+def select_files(files, max_files=40, max_chars=60000):
+    """Pick <= max_files files / <= max_chars chars by priority; each file cut to max_chars//8."""
+    per_file = max(1, max_chars // 8)
+
+    def key(item):
+        path, content = item
+        parts = path.replace("\\", "/").split("/")
+        stem = parts[-1].rsplit(".", 1)[0].lower()
+        readme = len(parts) == 1 and parts[0].lower().startswith("readme")
+        entry = stem in _ENTRY or (stem == "__init__" and len(parts) > 1)
+        core = parts[0] in _CORE or (parts[0] == "packages" and "src" in parts[2:3])
+        return (not readme, len(parts), not entry, not core, len(content), path)
+
+    chosen, total = [], 0
+    for path, content in sorted(files, key=key):
+        if len(chosen) >= max_files:
+            break
+        content = content[:per_file]
+        if total + len(content) > max_chars:
+            continue
+        chosen.append((path, content))
+        total += len(content)
+    log.info("Selected %d of %d files, %d chars", len(chosen), len(files), total)
+    print(f"Selected {len(chosen)} of {len(files)} files, {total} chars.")
+    return chosen
+
+
 class FetchRepo(Node):
     def prep(self, shared):
         repo_url = shared.get("repo_url")
@@ -78,6 +109,8 @@ class FetchRepo(Node):
             "exclude_patterns": exclude_patterns,
             "max_file_size": max_file_size,
             "use_relative_paths": True,
+            "max_files": shared.get("max_files", 40),
+            "max_chars": shared.get("max_chars", 60000),
         }
 
     def exec(self, prep_res):
@@ -107,7 +140,7 @@ class FetchRepo(Node):
         if len(files_list) == 0:
             raise (ValueError("Failed to fetch files"))
         print(f"Fetched {len(files_list)} files.")
-        return files_list
+        return select_files(files_list, prep_res["max_files"], prep_res["max_chars"])
 
     def post(self, shared, prep_res, exec_res):
         shared["files"] = exec_res  # List of (path, content) tuples
