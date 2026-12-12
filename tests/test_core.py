@@ -259,3 +259,7 @@ def test_m2_models_and_state():
     keys = BlogState.__annotations__
     for k in ("source", "web_research", "reflection", "reflection_rounds"):
         assert k in keys
+
+
+def test_draft_hero_image_default():
+    assert Draft(title="t", slug="s", markdown="m").hero_image == ""

@@ -267,3 +267,54 @@ def test_preview_title_escaped():
     page = open(httpx.URL(uri).path).read()
     assert "<title>&lt;script&gt;" in page
     assert "<title><script>" not in page
+
+
+IMG = "https://mermaid.ink/img/abc"
+
+
+@pytest.mark.parametrize("url", [
+    IMG, "https://api.openverse.org/x.jpg", "https://media.giphy.com/a.gif",
+    "https://media3.giphy.com/a.gif", "https://i.imgflip.com/a.jpg", None,
+])
+def test_image_allowed(client, fake_mcp, url):
+    client.call_tool("create_blog", {"blog": {"slug": "s", "title": "t", "image": url}})
+    assert fake_mcp.calls[-1][1]["blog"]["image"] == url
+
+
+@pytest.mark.parametrize("url", [
+    "http://mermaid.ink/a", "https://evil.com/a.png", "https://u:p@mermaid.ink/a",
+    "https://mermaid.ink:444/a", "https://media.giphy.com.evil.com/a", "https://x@evil.com@mermaid.ink/a",
+    "https://mediaX.giphy.com/a", 5,
+])
+def test_image_refused(client, fake_mcp, url):
+    with pytest.raises(ToolNotAllowed, match="image|invalid value"):
+        client.call_tool("create_blog", {"blog": {"slug": "s", "image": url}})
+
+
+def test_create_update_send_image(client, fake_mcp):
+    fake_mcp.responses["create_blog"] = {"id": "b1"}
+    fake_mcp.responses["get_item"] = {"id": "b1", "kind": "blogs"}
+    d = DRAFT.model_copy(update={"hero_image": IMG})
+    client.create_blog_draft(d, SEO)
+    assert fake_mcp.calls[0][1]["blog"]["image"] == IMG
+    client.update_blog_draft("b1", d, SEO)
+    assert fake_mcp.calls[-1][1]["changes"]["image"] == IMG
+    client.create_blog_draft(DRAFT, SEO)
+    assert "image" not in fake_mcp.calls[-1][1]["blog"]
+
+
+def test_devto_main_image(monkeypatch):
+    fp = FakePost(201, {"url": "https://dev.to/x"})
+    monkeypatch.setattr(httpx, "post", fp)
+    crosspost_tool.post_devto(DRAFT.model_copy(update={"hero_image": IMG}), "https://s/b", api_key=SECRET)
+    assert fp.calls[0][1]["json"]["article"]["main_image"] == IMG
+    crosspost_tool.post_devto(DRAFT, "https://s/b", api_key=SECRET)
+    assert "main_image" not in fp.calls[1][1]["json"]["article"]
+
+
+def test_devto_update_main_image(monkeypatch):
+    fp = FakePost(200, {"url": "https://dev.to/x"})
+    monkeypatch.setattr(httpx, "put", fp)
+    monkeypatch.setattr(crosspost_tool, "_devto_id", lambda a, k: 1)
+    crosspost_tool.update_devto("1", DRAFT.model_copy(update={"hero_image": IMG}), "https://s/b", SECRET)
+    assert fp.calls[0][1]["json"]["article"]["main_image"] == IMG

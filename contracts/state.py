@@ -106,6 +106,7 @@ class Draft(BaseModel):
     meta_description: str = ""
     tags: list[str] = Field(default_factory=list)
     version: int = 1
+    hero_image: str = ""  # post cover; set by media node; https URL on CSP hosts
 
 
 class Critique(BaseModel):

@@ -56,6 +56,8 @@ class WebsiteClient:
     def publish_approved(self, blog_id: str, decision: ReviewDecision) -> str   # returns public URL; raises unless decision.action == "approve"
 
 # agents/tools/crosspost_tool.py
+# Draft.hero_image = the post cover (default ""); set by the media node; must be an https URL on the CSP hosts
+# (mermaid.ink, api.openverse.org, media.giphy.com, media<N>.giphy.com, i.imgflip.com). Sent as blog `image` and Dev.to `main_image` when non-empty.
 post_devto(draft: Draft, canonical_url: str, *, api_key: str | None, published: bool = True) -> str | None
 post_hashnode(draft: Draft, canonical_url: str, *, token: str | None, publication_id: str | None) -> str | None
     # None = skipped (missing creds) or failed; never raises on network errors
