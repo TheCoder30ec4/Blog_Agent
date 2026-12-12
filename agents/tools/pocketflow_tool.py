@@ -6,6 +6,7 @@ import base64
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,37 @@ _TITLE_RE = re.compile(r"^#\s+(?:Chapter\s+\d+:\s*)?(.+?)\s*$", re.M)
 
 log = logging.getLogger(__name__)
 
+MAX_FILES = 40
+MAX_CHARS = 60000
+CLONE_TIMEOUT = 180
+
+
+def _shallow_clone(url: str, dest: Path, token: str | None) -> bool:
+    """Shallow clone; token only via env http header (never URL/logs). False on any failure."""
+    shutil.rmtree(dest, ignore_errors=True)
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    if token:
+        basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        env.update(
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+            GIT_CONFIG_VALUE_0=f"Authorization: Basic {basic}",
+        )
+    try:
+        r = subprocess.run(
+            ["git", "clone", "--depth", "1", "--single-branch", "--filter=blob:limit=200k", url, str(dest)],
+            env=env, capture_output=True, text=True, timeout=CLONE_TIMEOUT, check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log.warning("shallow clone failed (%s); falling back to --repo", type(e).__name__)
+        shutil.rmtree(dest, ignore_errors=True)
+        return False
+    if r.returncode != 0:
+        log.warning("shallow clone exited %s; falling back to --repo", r.returncode)
+        shutil.rmtree(dest, ignore_errors=True)
+        return False
+    return True
+
 # Small local models + big repos: keep the crawl tight.
 MAX_FILE_SIZE = 30000
 INCLUDE = [
@@ -30,7 +62,8 @@ INCLUDE = [
     "*.c", "*.cc", "*.cpp", "*.h", "*.hpp", "*.rb", "*.cs", "README.md",
 ]
 EXCLUDE = [
-    "tests/*", "*test*", "docs/*", "examples/*", "node_modules/*", "dist/*", "build/*",
+    "tests/*", "*/tests/*", "__tests__/*", "*/__tests__/*", "test_*", "*/test_*", "*_test.*",
+    "*.test.*", "*.spec.*", "docs/*", "examples/*", "node_modules/*", "dist/*", "build/*",
     ".github/*", "vendor/*", "*.lock", "assets/images/*", "*.min.js",
 ]
 
@@ -59,9 +92,13 @@ def run_pocketflow(
     env.setdefault("LLM_PROVIDER", "GATEWAY")
     if token := get_settings().github_token:
         env["GITHUB_TOKEN"] = token
+    src = out.parent / "src"
+    source = ["--dir", str(src)] if _shallow_clone(url, src, env.get("GITHUB_TOKEN")) else ["--repo", url]
     cmd = [
         sys.executable, str(FLOW_DIR / "main.py"),
-        "--repo", url,
+        *source,
+        "--max-files", str(MAX_FILES),
+        "--max-chars", str(MAX_CHARS),
         "-n", project,  # explicit: output dir name must match `project` below
         "-o", str(out),
         "--max-abstractions", str(max_abstractions),

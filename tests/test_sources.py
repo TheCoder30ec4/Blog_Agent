@@ -157,6 +157,7 @@ def test_run_pocketflow_builds_command_and_loads(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(pocketflow_tool.subprocess, "run", fake_run)
+    monkeypatch.setattr(pocketflow_tool, "_shallow_clone", lambda *a: False)
     res = pocketflow_tool.run_pocketflow(
         "https://github.com/alice/Review_Bot", tmp_path / "pf", max_abstractions=3, language="english"
     )

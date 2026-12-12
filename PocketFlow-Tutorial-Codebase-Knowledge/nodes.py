@@ -51,6 +51,66 @@ def get_content_for_indices(files_data, indices):
     return content_map
 
 
+_ENTRY = {"main", "index", "app", "server", "cli", "lib", "mod", "cmd"}
+_CORE = ("src", "lib", "core", "server", "app")
+_JUNK_RE = re.compile(
+    r"(\.config\.|\.d\.ts$|(^|/)(vite|webpack|rollup|eslint|babel|jest|tsconfig|package-lock|yarn\.lock|pnpm-lock)"
+    r"|\.lock$|\.min\.|\.generated\.|\.gen\.|_pb2|\.snap$)",
+    re.I,
+)
+
+
+def _is_readme(path):
+    return "/" not in path and path.rsplit(".", 1)[0].lower() == "readme"
+
+
+def find_root_readme(directory):
+    """(name, text) of the root README (any case/extension), ignoring size filters; None if absent."""
+    try:
+        for name in sorted(os.listdir(directory)):
+            full = os.path.join(directory, name)
+            if _is_readme(name) and os.path.isfile(full):
+                with open(full, "r", encoding="utf-8-sig", errors="replace") as f:
+                    return name, f.read()
+    except OSError:
+        pass
+    return None
+
+
+def select_files(files, max_files=40, max_chars=60000, readme=None):
+    """Score-pick <= max_files files / <= max_chars chars. Each file cut to max_chars//8, README to max_chars//4."""
+    per_file = max(1, max_chars // 8)
+    files = [(p, c) for p, c in files if not (readme and _is_readme(p))]
+    if readme:
+        files = [readme] + files
+
+    def key(item):
+        path, content = item
+        parts = path.replace("\\", "/").split("/")
+        stem = parts[-1].split(".", 1)[0].lower()
+        entry = stem in _ENTRY or (stem == "__init__" and len(parts) > 1)
+        core = parts[0] in _CORE or (parts[0] == "packages" and "src" in parts[2:3])
+        score = 2 * (len(parts) - 1) - (8 if entry else 0) - (6 if core else 0)
+        if _JUNK_RE.search(path):
+            score += 40
+        if _is_readme(path):
+            score = -1000
+        return (score, len(content), path)
+
+    chosen, total = [], 0
+    for path, content in sorted(files, key=key):
+        if len(chosen) >= max_files:
+            break
+        content = content[: max_chars // 4 if _is_readme(path) else per_file]
+        if total + len(content) > max_chars:
+            continue
+        chosen.append((path, content))
+        total += len(content)
+    log.info("Selected %d of %d files, %d chars", len(chosen), len(files), total)
+    print(f"Selected {len(chosen)} of {len(files)} files, {total} chars.")
+    return chosen
+
+
 class FetchRepo(Node):
     def prep(self, shared):
         repo_url = shared.get("repo_url")
@@ -78,6 +138,8 @@ class FetchRepo(Node):
             "exclude_patterns": exclude_patterns,
             "max_file_size": max_file_size,
             "use_relative_paths": True,
+            "max_files": shared.get("max_files", 40),
+            "max_chars": shared.get("max_chars", 60000),
         }
 
     def exec(self, prep_res):
@@ -107,7 +169,8 @@ class FetchRepo(Node):
         if len(files_list) == 0:
             raise (ValueError("Failed to fetch files"))
         print(f"Fetched {len(files_list)} files.")
-        return files_list
+        readme = find_root_readme(prep_res["local_dir"]) if prep_res["local_dir"] else None
+        return select_files(files_list, prep_res["max_files"], prep_res["max_chars"], readme)
 
     def post(self, shared, prep_res, exec_res):
         shared["files"] = exec_res  # List of (path, content) tuples
