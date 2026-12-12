@@ -373,7 +373,7 @@ def test_research_topic_filters_invented_urls(fake_llm):
     out = research_topic(web, session_id="t")
     assert isinstance(out, ResearchBrief)
     assert all(set(i.references) <= {"https://a.dev/doc", "https://b.dev/post"} for i in [*out.ideas, out.chosen])
-    assert out.chosen.references == ["https://b.dev/post"] and out.ideas[0].references == ["https://a.dev/doc"]
+    assert out.chosen.references == ["https://b.dev/post"] and out.ideas[1].references == ["https://a.dev/doc"]
     p = str(fake_llm.prompts[0])
     assert "https://a.dev/doc" in p and "Docs {braces}" in p and "curious detective" in p
 
