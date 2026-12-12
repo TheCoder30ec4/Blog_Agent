@@ -184,6 +184,7 @@ def _media_handler(req: httpx.Request) -> httpx.Response:
             json={
                 "results": [
                     {
+                        "id": "cat-1",
                         "url": "https://img.example/cat.jpg",
                         "title": "A cat",
                         "creator": "Jane",
@@ -191,7 +192,7 @@ def _media_handler(req: httpx.Request) -> httpx.Response:
                         "license_version": "4.0",
                         "foreign_landing_url": "https://src.example/cat",
                     },
-                    {"url": "https://img.example/nolic.jpg", "title": "x", "license": ""},
+                    {"id": "nolic-1", "url": "https://img.example/nolic.jpg", "title": "x", "license": ""},
                 ]
             },
         )
@@ -199,14 +200,14 @@ def _media_handler(req: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             json={"success": True, "data": {"memes": [
-                {"id": "1", "name": "Drake Hotline Bling", "url": "https://i.imgflip.example/drake.jpg"},
-                {"id": "2", "name": "Distracted Boyfriend", "url": "https://i.imgflip.example/db.jpg"},
+                {"id": "1", "name": "Drake Hotline Bling", "url": "https://i.imgflip.com/drake.jpg"},
+                {"id": "2", "name": "Distracted Boyfriend", "url": "https://i.imgflip.com/db.jpg"},
             ]}},
         )
     if host == "api.giphy.com":
         return httpx.Response(200, json={"data": [{"title": "cat dance", "username": "bob",
                                                    "url": "https://giphy.example/cat",
-                                                   "images": {"original": {"url": "https://media.example/cat.gif"}}}]})
+                                                   "images": {"fixed_height": {"url": "https://media.giphy.com/cat.gif"}}}]})
     raise AssertionError(f"unexpected request {req.url}")
 
 
@@ -234,7 +235,7 @@ def test_find_media_items_have_alt_license_and_skip_gif_without_key(monkeypatch)
     assert photo.license == "CC BY-SA 4.0" and photo.credit == "Jane via Openverse"
     assert all(i.url != "https://img.example/nolic.jpg" for i in items)  # unlicensed hit dropped
     meme = next(i for i in items if i.kind == "meme")
-    assert meme.url == "https://i.imgflip.example/drake.jpg" and "Drake" in meme.alt
+    assert meme.url == "https://i.imgflip.com/drake.jpg" and "Drake" in meme.alt
 
 
 def test_find_media_gif_with_key_and_provider_failure_is_soft(monkeypatch):

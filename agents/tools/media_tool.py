@@ -8,7 +8,6 @@ Optional creds: IMGFLIP_API_KEY (captioned memes), GIPHY_API_KEY (GIFs; no key =
 from __future__ import annotations
 
 import logging
-import os
 import re
 
 import httpx
@@ -106,10 +105,6 @@ def _openverse(c: httpx.Client, q: str, n: int, _s) -> list[MediaItem]:
     return out
 
 
-def _imgflip_key(s) -> str:
-    return (getattr(s, "imgflip_api_key", "") or os.environ.get("IMGFLIP_API_KEY", "")).strip()
-
-
 def _caption(c: httpx.Client, meme: dict, q: str, key: str) -> tuple[str, str]:
     words = q.split()
     mid = (len(words) + 1) // 2
@@ -139,7 +134,7 @@ def _imgflip(c: httpx.Client, q: str, n: int, s) -> list[MediaItem]:
     if not picked:  # no template name shares a word with the query: popular templates instead
         by_name = {m["name"]: m for m in memes}
         picked = [by_name[name] for name in _FALLBACK_TEMPLATES if name in by_name][:n]
-    key = _imgflip_key(s)
+    key = s.imgflip_api_key
     out = []
     for m in picked:
         if key:
