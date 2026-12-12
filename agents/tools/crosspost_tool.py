@@ -41,6 +41,8 @@ def post_devto(draft: Draft, canonical_url: str, *, api_key: str | None,
         "tags": _tags(draft.tags),
         "description": draft.meta_description,
     }
+    if draft.hero_image:
+        article["main_image"] = draft.hero_image
     r = httpx.post(DEVTO_URL, json={"article": article}, headers={"api-key": api_key},
                    timeout=_TIMEOUT)
     if r.status_code >= 400:
@@ -115,6 +117,8 @@ def update_devto(article: str, draft: Draft, canonical_url: str, api_key: str | 
             "canonical_url": canonical_url,
         }
     }
+    if draft.hero_image:
+        payload["article"]["main_image"] = draft.hero_image
     r = httpx.put(f"{DEVTO_URL}/{aid}", json=payload, headers={"api-key": api_key}, timeout=_TIMEOUT)
     if r.status_code >= 400:
         raise RuntimeError(f"devto update HTTP {r.status_code}: {r.text[:300]}")

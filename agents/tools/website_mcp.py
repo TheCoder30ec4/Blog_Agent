@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -104,13 +106,16 @@ class WebsiteClient:
 
     @staticmethod
     def _fields(draft: Draft, seo: SeoReport) -> dict:
-        return {
+        f = {
             "slug": draft.slug or seo.slug,
             "title": draft.title or seo.title,
             "content": draft.markdown,
             "excerpt": draft.meta_description or seo.meta_description or None,
             "tags": list(draft.tags),
         }
+        if draft.hero_image:
+            f["image"] = draft.hero_image
+        return f
 
     def create_blog_draft(self, draft: Draft, seo: SeoReport) -> str:
         res = self.call_tool("create_blog", {"blog": self._fields(draft, seo)})  # forced draft
@@ -200,7 +205,22 @@ def _as_list(res: Any) -> list:
     return []
 
 
-_BLOG_FIELDS = frozenset({"slug", "title", "excerpt", "tags", "content"})
+_BLOG_FIELDS = frozenset({"slug", "title", "excerpt", "tags", "content", "image"})
+_IMAGE_HOST = re.compile(r"(mermaid\.ink|api\.openverse\.org|media(\d+)?\.giphy\.com|i\.imgflip\.com)")
+
+
+def _image_ok(v: Any) -> bool:
+    if v is None:
+        return True
+    if not isinstance(v, str):
+        return False
+    try:
+        u = urlparse(v)
+        host, port = u.hostname, u.port
+    except ValueError:
+        return False
+    return (u.scheme == "https" and u.username is None and u.password is None and port is None
+            and "@" not in u.netloc and bool(host) and bool(_IMAGE_HOST.fullmatch(host)))
 _ARG_KEYS: dict[str, frozenset[str]] = {
     "list_items": frozenset({"kind", "include_unpublished"}),
     "get_item": frozenset({"kind", "ref"}),
@@ -247,6 +267,8 @@ def _validate(name: str, args: dict) -> dict:
                       if fk == "tags" else _scalar(fv))
                 if not ok:
                     raise ToolNotAllowed(f"{name}.{k}.{fk}: invalid value type")
+                if fk == "image" and not _image_ok(fv):
+                    raise ToolNotAllowed(f"{name}.{k}.image: must be https URL on allowed image host")
             out[k] = dict(v)
         elif not _scalar(v):
             raise ToolNotAllowed(f"{name}.{k}: must be a scalar")
