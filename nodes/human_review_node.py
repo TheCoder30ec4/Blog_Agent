@@ -33,6 +33,8 @@ def approved_version(rv: ReviewDecision | None) -> int | None:
 
 def review_save_node(state: BlogState, config) -> dict:
     d, seo = state["draft"], state["seo"]
+    if state.get("redo_media"):  # live post: nothing is written to the site before approve
+        return {"status": "draft_saved"}
     try:
         site = website(config)
         bid = state.get("site_draft_id")
@@ -75,7 +77,8 @@ def human_review_node(state: BlogState, config) -> dict:
             break
         say(config, f"Reply to Draft v{ver}: approve / changes: <what to change> / stop")
     if r.action == "stop":
-        say(config, "🛑 Stopped. Nothing published (draft stays on the site as unpublished).")
+        say(config, "🛑 Stopped. The live post is unchanged." if state.get("redo_media")
+            else "🛑 Stopped. Nothing published (draft stays on the site as unpublished).")
         return {"review": ReviewDecision(action="stop"), "status": "stopped"}
     if r.action == "approve":
         say(config, f"✅ Draft v{ver} approved, publishing…")
@@ -85,4 +88,5 @@ def human_review_node(state: BlogState, config) -> dict:
 
 
 def after_review(state: BlogState) -> str:
-    return {"approve": "publish", "changes": "writing"}.get(state["review"].action, "end")
+    redo = "media" if state.get("redo_media") else "writing"  # redo-media: changes = re-roll the media
+    return {"approve": "publish", "changes": redo}.get(state["review"].action, "end")

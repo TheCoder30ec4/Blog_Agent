@@ -13,8 +13,12 @@ def _feedback(state: BlogState) -> str | None:
     rv = state.get("review")
     if rv and rv.action == "changes" and rv.feedback:
         parts.append(f"Owner requested changes: {rv.feedback}")
-    cr = state.get("critique")
-    if cr and not cr.approved:
+    cr, rf = state.get("critique"), state.get("reflection")
+    if rf and rf.route != "accept":  # the reflected view of the critique wins
+        notes = [*rf.kept_issues, *rf.new_issues]
+        if notes:
+            parts.append("Critic notes (after reflection): " + "; ".join(notes))
+    elif cr and not cr.approved:
         parts.append("Critic notes: " + "; ".join([*cr.issues, *cr.suggestions]))
     return "\n".join(parts) or None
 
@@ -27,7 +31,8 @@ def writing_node(state: BlogState, config) -> dict:
     )
     draft = draft.model_copy(update={"version": prev.version + 1 if prev else 1})
     say(config, f"✍️ Draft v{draft.version} ready ({len(draft.markdown.split())} words)")
-    out = {"draft": draft, "status": "writing", "critique": None, "review": None}
-    if state.get("review"):  # new owner round: critic gets a fresh budget
+    out = {"draft": draft, "status": "writing", "critique": None, "review": None, "reflection": None}
+    if state.get("review"):  # new owner round: critic and reflection get a fresh budget
         out["critic_rounds"] = 0
+        out["reflection_rounds"] = 0
     return out
