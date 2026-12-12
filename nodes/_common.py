@@ -1,0 +1,81 @@
+"""Shared node helpers: injected deps from config, status messages, LLM failure guard."""
+
+from __future__ import annotations
+
+import functools
+import logging
+import os
+from pathlib import Path
+from typing import Any
+
+import openai
+
+from agents.tools.whatsapp_tool import NullChannel
+from agents.utils.call_llm import LLMUnavailable
+from agents.utils.settings import REPO_ROOT, get_settings
+
+log = logging.getLogger(__name__)
+
+LLM_DOWN_MSG = "LLM unavailable on qwen3.5:4b and gemma4:e2b: consider an alternative model"
+MAX_CRITIC_ROUNDS = 3
+END_STATUSES = frozenset({"failed", "stopped", "dry_run", "published"})
+
+
+def cfg(config) -> dict[str, Any]:
+    return (config or {}).get("configurable", {})
+
+
+def channel(config):
+    c = cfg(config)
+    if "channel" not in c:  # one shared NullChannel per config
+        c["channel"] = NullChannel()
+    return c["channel"]
+
+
+def say(config, text: str) -> None:
+    try:
+        channel(config).send_text(text)
+    except (OSError, RuntimeError, ValueError, TimeoutError):  # status lines must never kill a run
+        log.warning("status message failed to send")
+
+
+def website(config):
+    c = cfg(config)
+    if c.get("website") is None:
+        from agents.tools.website_mcp import WebsiteClient
+
+        s = get_settings()
+        c["website"] = WebsiteClient(s.website_mcp_url, s.website_mcp_api_token)
+    return c["website"]
+
+
+def runs_dir(config) -> Path:
+    c = cfg(config)
+    if c.get("runs_dir"):
+        return Path(c["runs_dir"])
+    return Path(os.environ.get("BLOG_AGENT_RUNS_DIR") or REPO_ROOT / "runs")
+
+
+def sid(state) -> str:
+    return state.get("thread_id") or "default"
+
+
+def fail(state, config, msg: str, *, notify: str | None = None) -> dict:
+    """Record error, tell the owner, end the run (routers stop on status=failed)."""
+    say(config, notify or f"❌ {msg}")
+    return {"errors": [*state.get("errors", []), msg], "status": "failed"}
+
+
+def llm_guard(fn):
+    """Turn LLM outages into a clean, notified end of run."""
+
+    @functools.wraps(fn)
+    def wrapper(state, config=None):
+        try:
+            return fn(state, config)
+        except LLMUnavailable as e:
+            return fail(state, config, f"{fn.__name__}: LLMUnavailable: {e}", notify=f"❌ {LLM_DOWN_MSG}")
+        except openai.APIStatusError as e:
+            return fail(state, config, f"{fn.__name__}: LLM HTTP {e.status_code}", notify=f"❌ {LLM_DOWN_MSG}")
+
+    return wrapper
