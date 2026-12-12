@@ -19,7 +19,7 @@ from agents.utils import call_llm as gateway
 from agents.utils.settings import get_settings
 from contracts import MediaItem
 
-FIXTURE = Path(__file__).parent / "fixtures" / "pocketflow_sample" / "Review_Bot"
+FIXTURE = Path(__file__).parent / "fixtures" / "pocketflow_sample"
 PF_CALL_LLM = pocketflow_tool.FLOW_DIR / "utils" / "call_llm.py"
 
 
@@ -119,7 +119,7 @@ def test_rank_repos_rejects_bad_owner():
 # ------------------------------------------------------------------ pocketflow parser
 def test_load_pocketflow_output_sample():
     res = pocketflow_tool.load_pocketflow_output(FIXTURE)
-    assert res.project == "Review_Bot"
+    assert res.project == "pocketflow_sample"  # dir name; sample is a real Review_Bot run
     assert res.output_dir == str(FIXTURE)
     assert [c.index for c in res.chapters] == [1, 2]
     assert res.chapters[0].title == "Application Entry Point (FastAPI)"
