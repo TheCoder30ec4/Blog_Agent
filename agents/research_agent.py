@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from agents import BUDGET, load_prompt, persona, run_deep, trim
 from agents.tools.read_tool import make_read_tools
 from agents.utils import call_llm
@@ -39,11 +41,19 @@ def run_research(pf: PocketFlowResult, repo: RepoCandidate, *, session_id: str) 
     return brief
 
 
+def _clean(s: str) -> str:
+    """Neutralise delimiter tags inside untrusted web text."""
+    return re.sub(r"(?i)</?\s*(page|fetched_pages)\b[^>]*>", "", s).replace('"', "'")
+
+
 def research_topic(web: WebResearch, session_id: str | None = None) -> ResearchBrief:
     """Topic ideas grounded only in the fetched pages; references are filtered to fetched URLs."""
     pages = web.pages[:6]
     allowed = {p.url for p in pages}
-    text = "\n\n".join(f"URL: {p.url}\nTitle: {p.title}\n{trim(p.text, 1500)}" for p in pages) or "(no pages fetched)"
+    text = "\n".join(
+        f'<page url="{_clean(p.url)}">\nTitle: {_clean(p.title)}\n{_clean(trim(p.text, 1500))}\n</page>' for p in pages
+    )
+    text = f"<fetched_pages>\n{text or '(no pages fetched)'}\n</fetched_pages>"
     prompt = persona("researcher") + "\n\n" + load_prompt("research_topic", query=web.query, pages=trim(text, BUDGET))
     brief = call_llm.invoke_json(prompt, ResearchBrief, session_id=session_id)
     for idea in [*brief.ideas, brief.chosen]:

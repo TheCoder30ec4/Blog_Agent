@@ -132,7 +132,7 @@ def reflect(draft: Draft, critique: Critique, sources: list[str], session_id: st
         score=str(critique.score),
         approved=str(critique.approved).lower(),
         issues="\n".join(f"- {i}" for i in critique.issues) or "(none)",
-        sources=trim("\n".join(f"- {s}" for s in sources) or "(none)", 2000),
+        sources="<sources>\n" + trim("\n".join(f"- {re.sub(r'(?i)</?sources>', '', s)}" for s in sources) or "(none)", 2000) + "\n</sources>",
         draft=trim(f"# {draft.title}\n\n{draft.markdown}", 3500),
     )
     r = call_llm.invoke_json(prompt, Reflection, session_id=session_id)

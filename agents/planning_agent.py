@@ -34,9 +34,6 @@ def _slug(s: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s.lower())).strip("-")[:60].strip("-")
 
 
-_TONES = ["funny", "hands-on", "serious", "reflective"]
-
-
 def _short_query(q: str) -> str:
     return " ".join(re.sub(r"[^\w\s-]", " ", q).split()[:3])
 
@@ -45,8 +42,10 @@ def _enforce_story(o: Outline) -> Outline:
     """Code guard for small models: >=2 tones, >=3 needs_media sections, short 1-3 word media queries."""
     secs = o.sections
     if len({s.tone for s in secs}) < 2:
-        for i, s in enumerate(secs):
-            s.tone = _TONES[i % len(_TONES)]
+        if secs:  # change only first and last section
+            secs[0].tone = "funny" if secs[0].tone != "funny" else "hands-on"
+        if len(secs) > 1:
+            secs[-1].tone = "reflective" if secs[-1].tone != "reflective" else "funny"
     need = min(3, len(secs)) - sum(s.needs_media for s in secs)
     for s in secs:
         if need <= 0:
