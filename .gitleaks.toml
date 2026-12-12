@@ -27,18 +27,15 @@ description = "Website MCP API token assignment"
 regex = '''(?i)website_mcp_api_token\s*=\s*\S{16,}'''
 keywords = ["website_mcp_api_token"]
 
-# Known false positives only. Do not widen beyond these paths.
+# Value-only allowlist. No `paths` on purpose: in gitleaks 8.28 a paths entry
+# hides the whole file regardless of regexes.
 [[allowlists]]
-description = "Placeholder values in the vendored PocketFlow .env.sample"
-paths = ['''PocketFlow-Tutorial-Codebase-Knowledge/\.env\.sample$''']
-regexes = ['''<[^>\s]+>''']
-
-[[allowlists]]
-description = "Documentation example keys in the vendored PocketFlow docs"
-paths = ['''PocketFlow-Tutorial-Codebase-Knowledge/docs/.*''']
-regexes = ['''sk-your_[a-z_]*key_here''']
-
-[[allowlists]]
-description = "Known fake tokens in tests (specific values only)"
-paths = ['''tests/.*''']
-regexes = ['''sk-test-secret''', '''(?i)fake[-_a-z0-9]*''']
+description = "Known fake/placeholder values"
+regexTarget = "match"
+regexes = [
+  '''sk-test-secret''',
+  '''tok-SECRET-123''',
+  '''fake[-_a-z0-9]+''',
+  '''<[A-Z_]+>''',
+  '''sk-your[_-][a-z_]*key[_-]?here''',
+]
