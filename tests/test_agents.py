@@ -449,8 +449,8 @@ def test_rule_cards_loaded_into_writer_and_critic(fake_llm, pf, outline, monkeyp
     _script_writing(fake_llm)
     wa.run_writing(outline, pf, session_id="t")
     assert any(s and "HUMAN VOICE" in s and "OPENING HOOK" in s for s in systems)
-    budget = outline.target_words // (len(outline.sections) + 2)
-    assert any(f"About {budget} words" in str(p) for p in fake_llm.prompts)
+    budget = outline.target_words // len(outline.sections)
+    assert any(f"At most {budget} words" in str(p) for p in fake_llm.prompts)
     monkeypatch.setattr(ca, "safe_deep_agent", lambda **kw: kw["system_prompt"])
     sp = ca.build_critic_agent()
     assert "HUMAN VOICE" in sp and "COPY EDIT" in sp and "OPENING HOOK" not in sp
@@ -514,3 +514,82 @@ def test_reflect_refuses_accept_when_not_engaging(fake_llm):
     assert reflect(d, c, [], session_id="t", engagement=bad.model_copy(update={"engaging": True})).route == "accept"
     fake_llm.say({"critique_valid": True, "route": "accept"})
     assert reflect(d, c, [], session_id="t").route == "accept"
+
+
+# --- M14 length budget ---
+import re as _re  # noqa: E402
+
+from agents.writing_agent import shorten_to  # noqa: E402
+
+IMG = "![cover](https://x.test/a.jpg)\n*Photo by A on Unsplash*"
+CODE = "```python\n" + "print('word ' * 50)\n" * 3 + "```"
+
+
+def _sent(i, n=12):
+    return f"Sentence {i} " + " ".join(f"w{j}" for j in range(n - 3)) + "."
+
+
+def _para(k, s=5):
+    return " ".join(_sent(k * 10 + i) for i in range(s))
+
+
+def _draft():
+    secs = []
+    for h in ("A", "B", "C", "D"):
+        body = "\n\n".join(_para(i) for i in range(5))  # 300 words
+        secs.append(f"## {h}\n\n{body}")
+    secs[1] += f"\n\n{IMG}"
+    secs[2] += f"\n\n{CODE}"
+    return "\n\n".join(secs) + "\n"
+
+
+def _prose(md):
+    md = _re.sub(r"```.*?```", "", md, flags=_re.S)
+    return sum(len(x.split()) for x in md.splitlines() if x.strip() and not x.startswith(("#", "!", "*Photo")))
+
+
+def test_shortens_and_preserves(fake_llm):
+    md = _draft()
+    assert _prose(md) == 1100
+    fake_llm.say(*(["short " * 140] * 4))  # model within budget
+    out = shorten_to(md, 600, "s")
+    assert _prose(out) <= 600
+    for h in ("## A", "## B", "## C", "## D", IMG, CODE):
+        assert h in out
+
+
+def test_too_long_answer_falls_back(fake_llm):
+    fake_llm.say(*(["long " * 500] * 4))
+    out = shorten_to(_draft(), 600, "s")
+    assert _prose(out) <= 600
+    assert "Sentence 0 " in out and "long" not in out  # deterministic trim of original text
+    assert CODE in out and IMG in out
+
+
+def test_call_failure_falls_back(fake_llm):
+    fake_llm.say(*([RuntimeError("down")] * 4))
+    assert _prose(shorten_to(_draft(), 600, "s")) <= 600
+
+
+def test_under_budget_unchanged(fake_llm):
+    md = "## A\n\nOne short sentence here.\n\n" + IMG + "\n"
+    assert shorten_to(md, 600, "s") == md
+    assert fake_llm.prompts == []
+    out = shorten_to(_draft(), 600, "s")
+    assert shorten_to(out, 600, "s") == out
+
+
+def test_zero_budget_no_crash(fake_llm):
+    ten = "\n\n".join(f"## S{i}\n\n{_para(i, 3)}\n\n```\ncode\n```" for i in range(10))
+    for md, mw in ((ten, 3), (ten, 0), (_draft(), 0), (_para(1, 4), 0), (_para(1, 4), 5)):
+        out = shorten_to(md, mw, "s")
+        assert _prose(out) <= mw
+    assert "```\ncode\n```" in shorten_to(ten, 0, "s")
+    assert fake_llm.prompts == [] or all("at most 0 words" not in p for p in fake_llm.prompts)
+
+
+def test_prompt_delimits_untrusted_text(fake_llm):
+    fake_llm.say("short text.")
+    shorten_to("## A\n\n" + _para(1, 5), 5, "s")
+    p = fake_llm.prompts[0]
+    assert "<section_text>" in p and "</section_text>" in p and "untrusted" in p
