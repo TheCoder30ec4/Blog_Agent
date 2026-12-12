@@ -1,0 +1,19 @@
+title = "Blog_Agent gitleaks config"
+
+[extend]
+useDefault = true
+
+# Known false positives only. Do not widen beyond these paths.
+[[allowlists]]
+description = "Placeholder values in the vendored PocketFlow .env.sample"
+paths = ['''PocketFlow-Tutorial-Codebase-Knowledge/\.env\.sample$''']
+regexes = ['''<[^>\s]+>''']
+
+[[allowlists]]
+description = "Documentation example keys in the vendored PocketFlow docs"
+paths = ['''PocketFlow-Tutorial-Codebase-Knowledge/docs/.*''']
+regexes = ['''sk-your_[a-z_]*key_here''']
+
+[[allowlists]]
+description = "Fake tokens in tests"
+paths = ['''tests/.*''']
