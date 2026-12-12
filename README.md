@@ -2,7 +2,7 @@
 
 Turns one of your GitHub repos into a published blog post, with you approving every step that matters over WhatsApp.
 
-Pipeline: pick a repo, analyse it with PocketFlow, research and plan with deep agents, write, self-critique (max 3 rounds), add diagrams and media, SEO-fix, save a draft on your website, send you a preview, and publish only after you reply `approve`. Then it cross-posts to Dev.to and Hashnode with a canonical URL pointing at your site.
+Pipeline: pick a repo, analyse it with PocketFlow, research and plan with deep agents, write, self-critique (max 3 rounds), add diagrams and media, SEO-fix, save a draft on your website, send you a preview, and publish only after you reply `approve`. Every post ends with a `## Links & Resources` footer (repo, issues, contributing guide, GitHub profile, related projects, your website). Then it cross-posts to Dev.to and Hashnode with a canonical URL pointing at your site.
 
 ## Architecture
 
