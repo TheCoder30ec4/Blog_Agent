@@ -1,9 +1,9 @@
 """Write and edit file tools for a DeepAgents workspace."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
-from .read_tool import _resolve_workspace_path, _workspace_root
 
+from .read_tool import _resolve_workspace_path, _workspace_root
 
 
 def create_write_tools(root_dir: str | Path) -> list[Callable[..., str]]:
