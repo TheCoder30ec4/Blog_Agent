@@ -768,6 +768,61 @@ def test_close_with_timeout_returns_even_if_close_hangs(monkeypatch):
     assert main.close_with_timeout(Hung(), 0.1) is False
     exits = []
     monkeypatch.setattr(main.os, "_exit", exits.append)
-    main._finish(Hung(), 0.1)
+    main._finish(Hung(), 0, 0.1)
     assert exits == [1]
     gate.set()
+
+
+class _Chan:
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def _cli(monkeypatch, main, impl, impl_fn, *, close_ok=True):
+    """Stub channel/graph/impl for cmd_run|cmd_redo; record (code, channel closed at exit)."""
+    import argparse
+
+    chan, exits = _Chan(), []
+    monkeypatch.setattr(main.os, "_exit", lambda code: exits.append((code, chan.closed)))
+    monkeypatch.setattr(main, "_open_channel", lambda: chan)
+    monkeypatch.setattr(main, "build_graph", lambda saver: None)
+    monkeypatch.setattr(main, "sqlite_saver", lambda: None)
+    monkeypatch.setattr(main, impl, impl_fn)
+    if not close_ok:
+        monkeypatch.setattr(main, "close_with_timeout", lambda ch, timeout_s=10: False)
+    args = argparse.Namespace(dry_run=False, repo=None, topic=None, thread="t1")
+    return args, exits
+
+
+@pytest.mark.parametrize("cmd, impl", [("cmd_run", "_run"), ("cmd_redo", "_redo")])
+def test_cli_success_closes_then_hard_exits_0(monkeypatch, cmd, impl):
+    import main
+
+    args, exits = _cli(monkeypatch, main, impl, lambda *a, **k: None)
+    getattr(main, cmd)(args)
+    assert exits == [(0, True)]
+
+
+@pytest.mark.parametrize("cmd, impl", [("cmd_run", "_run"), ("cmd_redo", "_redo")])
+def test_cli_graph_raise_prints_traceback_and_exits_1(monkeypatch, capsys, cmd, impl):
+    import main
+
+    def boom(*a, **k):
+        raise RuntimeError("graph boom")
+
+    args, exits = _cli(monkeypatch, main, impl, boom)
+    getattr(main, cmd)(args)
+    err = capsys.readouterr().err
+    assert "Traceback" in err and "RuntimeError: graph boom" in err
+    assert exits == [(1, True)]
+
+
+@pytest.mark.parametrize("cmd, impl", [("cmd_run", "_run"), ("cmd_redo", "_redo")])
+def test_cli_hung_close_exits_1(monkeypatch, cmd, impl):
+    import main
+
+    args, exits = _cli(monkeypatch, main, impl, lambda *a, **k: None, close_ok=False)
+    getattr(main, cmd)(args)
+    assert [code for code, _ in exits] == [1]
