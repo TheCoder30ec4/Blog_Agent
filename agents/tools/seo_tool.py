@@ -85,6 +85,8 @@ def audit(draft: Draft, keyword: str, *, site_base_url: str) -> SeoReport:
     imgs = [a for a, _ in _IMG.findall(_FENCE.sub("", md))]
     imgs += [(re.search(r'alt\s*=\s*"([^"]*)"', i) or [None, ""])[1] for i in _HTML_IMG.findall(md)]
     missing = sum(1 for a in imgs if not a.strip())
+    n_img = len(re.findall(r"!\[[^\]]*\]\(\s*https?://", _FENCE.sub("", md))) + len(_HTML_IMG.findall(md))
+    add("has_images", n_img >= 1, f"{n_img} image(s)")
     add("images have alt", missing == 0, f"{missing}/{len(imgs)} missing alt")
 
     base = site_base_url.rstrip("/").lower()

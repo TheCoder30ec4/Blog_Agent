@@ -21,6 +21,8 @@ from contracts import (
     SeoCheck,
     SeoReport,
     TopicIdea,
+    WebPage,
+    WebResearch,
 )
 
 KW = "vector search"
@@ -277,3 +279,127 @@ def test_seo_heading_skip_and_links():
     d.markdown = "Intro vector search.\n\n#### Deep\n\ntext"
     r = {c.name: c.passed for c in seo_tool.audit(d, KW, site_base_url="https://blog.example.com").checks}
     assert not r["no skipped heading levels"] and not r["internal link"] and not r["external link"]
+
+
+def test_seo_has_images_fails_without_image():
+    d = _tuned()
+    d.markdown = d.markdown.replace("![Diagram of the index](https://img.example.com/a.png)", "![x]({{media:0}})")
+    r = seo_tool.audit(d, KW, site_base_url="https://blog.example.com")
+    c = {c.name: c.passed for c in r.checks}
+    assert c["has_images"] is False and r.score < 100
+    assert {c.name: c.passed for c in seo_tool.audit(_tuned(), KW, site_base_url="https://blog.example.com").checks}["has_images"]
+
+
+# ------------------------------------------------------------ personas (M4)
+def test_persona_text_in_each_system_prompt(pf, monkeypatch):
+    from agents import persona
+    import agents.critic_agent as ca
+    import agents.planning_agent as pa
+    import agents.research_agent as ra
+    import agents.writing_agent as wa
+
+    seen = {}
+    for mod, key, build in [(ra, "researcher", ra.build_research_agent), (pa, "planner", pa.build_planning_agent),
+                            (wa, "writer", wa.build_writing_agent)]:
+        monkeypatch.setattr(mod, "safe_deep_agent", lambda **kw: kw["system_prompt"])
+        seen[key] = build(pf)
+    monkeypatch.setattr(ca, "safe_deep_agent", lambda **kw: kw["system_prompt"])
+    seen["critic"] = ca.build_critic_agent()
+    for role, sp in seen.items():
+        assert persona(role) in sp and "First-person engineer" in sp
+    assert "curious detective" in seen["researcher"] and "story editor" in seen["planner"]
+    assert "tough but fair" in seen["critic"]
+    with pytest.raises(KeyError):
+        persona("nobody")
+
+
+def test_writer_system_prompt_has_persona_and_tone(fake_llm, pf, outline, monkeypatch):
+    systems = []
+    orig = fake_llm.complete
+    monkeypatch.setattr(call_llm, "complete", lambda p, **k: systems.append(k.get("system")) or orig(p, **k))
+    _script_writing(fake_llm)
+    outline.sections[0].tone = "hands-on"
+    import agents.writing_agent as wa
+    wa.run_writing(outline, pf, session_id="t")
+    assert any(s and "Writer" in s and "{{media:N}}" in s for s in systems)
+    assert any("Tone: hands-on" in str(p) for p in fake_llm.prompts)
+
+
+def test_planner_tones_media_and_short_queries(fake_llm, pf):
+    from agents.planning_agent import run_planning
+
+    secs = [{"heading": f"H{i}", "tone": "serious"} for i in range(5)]
+    fake_llm.say({"title": "T", "slug": "s", "keyword": "vector search", "sections": secs,
+                  "media_queries": ["distributed approximate nearest neighbour indexing", "decision", "decision"]})
+    brief = ResearchBrief(ideas=[_idea()], chosen=_idea())
+    o = run_planning(brief, pf, session_id="t")
+    assert len({s.tone for s in o.sections}) >= 2
+    assert sum(s.needs_media for s in o.sections) >= 3
+    assert 3 <= len(o.media_queries) <= 5 and all(1 <= len(q.split()) <= 3 for q in o.media_queries)
+    assert o.media_queries.count("decision") == 1
+
+
+def test_planner_keeps_model_choices_when_good(fake_llm, pf):
+    from agents.planning_agent import run_planning
+
+    secs = [{"heading": "A", "tone": "funny", "needs_media": True}, {"heading": "B", "tone": "serious", "needs_media": True},
+            {"heading": "C", "tone": "hands-on", "needs_media": True}, {"heading": "D", "tone": "reflective"}]
+    fake_llm.say({"title": "T", "slug": "s", "keyword": "k", "sections": secs,
+                  "media_queries": ["traffic jam", "robot thinking", "decision"]})
+    o = run_planning(ResearchBrief(ideas=[_idea()], chosen=_idea()), pf, session_id="t")
+    assert [s.tone for s in o.sections] == ["funny", "serious", "hands-on", "reflective"]
+    assert [s.needs_media for s in o.sections] == [True, True, True, False]
+    assert o.media_queries == ["traffic jam", "robot thinking", "decision"]
+
+
+def test_writer_emits_media_placeholders_in_order(fake_llm, pf):
+    outline = Outline(title="T", slug="t", keyword=KW,
+                      sections=[Section(heading=f"S{i}", needs_media=i != 1) for i in range(3)])
+    fake_llm.say("Intro.", "b0", "b1", "b2", "Wrap https://github.com/acme/demo", {"meta_description": "m"})
+    from agents.writing_agent import run_writing
+
+    md = run_writing(outline, pf, session_id="t").markdown
+    assert "({{media:0}})" in md and "({{media:1}})" in md and "{{media:2}}" not in md
+
+
+# ------------------------------------------------------------ topic research
+def test_research_topic_filters_invented_urls(fake_llm):
+    web = WebResearch(query="vector db", pages=[WebPage(url="https://a.dev/doc", title="A", text="Docs {braces}"),
+                                                WebPage(url="https://b.dev/post", text="Post")])
+    idea = {"title": "I", "concept": "c", "references": ["https://a.dev/doc", "https://made.up/x", "https://a.dev/doc"]}
+    fake_llm.say({"ideas": [idea] * 5, "chosen": {**idea, "references": ["https://b.dev/post", "https://nope"]}, "key_facts": ["f"]})
+    from agents.research_agent import research_topic
+
+    out = research_topic(web, session_id="t")
+    assert isinstance(out, ResearchBrief)
+    assert all(set(i.references) <= {"https://a.dev/doc", "https://b.dev/post"} for i in [*out.ideas, out.chosen])
+    assert out.chosen.references == ["https://b.dev/post"] and out.ideas[0].references == ["https://a.dev/doc"]
+    p = str(fake_llm.prompts[0])
+    assert "https://a.dev/doc" in p and "Docs {braces}" in p and "curious detective" in p
+
+
+# ------------------------------------------------------------ critic reflection
+def _reflect(fake_llm, critique, r):
+    from agents.critic_agent import reflect
+
+    fake_llm.say(r)
+    d = Draft(title="t", slug="s", markdown="## A\n\ntext")
+    return reflect(d, critique, ["https://a.dev/doc"], session_id="t")
+
+
+@pytest.mark.parametrize("route", ["research", "planning", "writing", "accept"])
+def test_reflect_routes(fake_llm, route):
+    c = Critique(score=5, approved=False, issues=["vague", "wrong fact"])
+    out = _reflect(fake_llm, c, {"critique_valid": True, "kept_issues": ["wrong fact"], "dropped_issues": ["vague"],
+                                 "new_issues": [], "route": route})
+    assert out.route == route and out.dropped_issues == ["vague"]
+    p = str(fake_llm.prompts[0])
+    assert "tough but fair" in p and "wrong fact" in p and "https://a.dev/doc" in p
+
+
+def test_reflect_accept_guard_when_approved_and_nothing_left(fake_llm):
+    c = Critique(score=8, approved=True, issues=["nit"])
+    out = _reflect(fake_llm, c, {"critique_valid": True, "dropped_issues": ["nit"], "route": "writing"})
+    assert out.route == "accept"
+    out = _reflect(fake_llm, c, {"critique_valid": True, "new_issues": ["code is wrong"], "route": "writing"})
+    assert out.route == "writing"

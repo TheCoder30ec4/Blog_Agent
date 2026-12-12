@@ -19,6 +19,12 @@ def load_prompt(name: str, **fmt: str) -> str:
     return text
 
 
+def persona(role: str) -> str:
+    """Shared voice rules + the `role` persona from prompts/personas.md (KeyError if unknown)."""
+    parts = dict(re.findall(r"(?ms)^## (\w+)\n(.*?)(?=^## |\Z)", (PROMPTS / "personas.md").read_text(encoding="utf-8")))
+    return (parts["shared"] + "\n" + parts[role]).strip()
+
+
 def trim(text: str, n: int = BUDGET) -> str:
     return text if len(text) <= n else text[: n - 15].rstrip() + "\n...[trimmed]"
 
