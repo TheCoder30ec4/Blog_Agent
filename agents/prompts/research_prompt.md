@@ -6,7 +6,7 @@ A GitHub repository has already been summarized in detail, organized chapter by 
 
 Your task is to thoroughly analyze the repository summaries and propose technical blog topics based on the most interesting, practical, and technically deep aspects of the project.
 
-Provide at least 10 blog ideas. For each idea, include:
+Provide at least 5 blog ideas. For each idea, include:
 
 1. **Blog title** — clear, compelling, and technically accurate.
 2. **Core concept** — a brief description of what the article would cover.
