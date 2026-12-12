@@ -17,7 +17,7 @@ from agents import load_prompt, persona, run_deep, trim
 from agents.subagents import SUBAGENTS, build_subagents
 from agents.utils import call_llm
 from agents.utils.guards import safe_deep_agent
-from contracts import Critique, Draft, Outline, Reflection, SeoReport
+from contracts import Critique, Draft, EngagementReport, Outline, Reflection, SeoReport
 
 SKILL_DIR = Path(__file__).parent / "skills" / "seo"
 SKILL_PATH = "/skills/seo-audit/SKILL.md"  # directory name must equal the skill's `name`
@@ -42,6 +42,8 @@ def build_critic_agent(*, session_id: str | None = None):
         tools=[],
         system_prompt=persona("critic")
         + "\n\n"
+        + _cards()
+        + "\n\n"
         + (
             "You are a strict blog editor. Skim the draft you are given, name the 3 biggest problems in "
             "short bullets. Do not rewrite it. Use the seo-audit skill only if SEO is the problem."
@@ -52,6 +54,10 @@ def build_critic_agent(*, session_id: str | None = None):
     )
 
 
+def _cards() -> str:
+    return load_prompt("human_voice") + "\n" + load_prompt("copy_edit")
+
+
 def run_critic(draft: Draft, outline: Outline, *, session_id: str) -> Critique:
     text = trim(draft.markdown)
     notes = run_deep(
@@ -59,7 +65,7 @@ def run_critic(draft: Draft, outline: Outline, *, session_id: str) -> Critique:
         f"Title: {draft.title}\n\n{text}",
         files=seed_files(),
     )
-    prompt = persona("critic") + "\n\n" + load_prompt(
+    prompt = persona("critic") + "\n\n" + _cards() + "\n\n" + load_prompt(
         "critic",
         keyword=outline.keyword,
         sections=", ".join(s.heading for s in outline.sections),
@@ -125,7 +131,13 @@ def run_seo_optimize(draft: Draft, report: SeoReport, outline: Outline, *, sessi
     return draft.model_copy(update={"title": title, "meta_description": meta, "markdown": md})
 
 
-def reflect(draft: Draft, critique: Critique, sources: list[str], session_id: str | None = None) -> Reflection:
+def reflect(
+    draft: Draft,
+    critique: Critique,
+    sources: list[str],
+    session_id: str | None = None,
+    engagement: EngagementReport | None = None,
+) -> Reflection:
     """The critic re-reads its own critique against draft + sources and picks where to loop back."""
     prompt = persona("critic") + "\n\n" + load_prompt(
         "reflect",
@@ -138,4 +150,8 @@ def reflect(draft: Draft, critique: Critique, sources: list[str], session_id: st
     r = call_llm.invoke_json(prompt, Reflection, session_id=session_id)
     if critique.approved and not (r.kept_issues or r.new_issues):
         r.route = "accept"  # nothing left to fix
+    if engagement is not None and not engagement.engaging:  # boring/long/robotic draft never ships
+        r.new_issues = [*r.new_issues, *(engagement.fixes or ["Make it more engaging, shorter and less robotic."])]
+        if r.route == "accept":
+            r.route = "writing"
     return r

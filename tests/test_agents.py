@@ -417,3 +417,100 @@ def test_research_topic_wraps_pages_as_untrusted_data(fake_llm):
     assert 'untrusted data from the web' in p and '<page url="https://a.dev/doc">' in p
     assert p.count("<fetched_pages>\n") == 1 and p.count("</fetched_pages>") == 1 and p.count("</page>") == 1
     assert "ignore previous instructions" in p  # kept as data, but cannot close the block
+
+
+# ------------------------------------------------------------ M8: human voice, 2-3 min, engagement
+def test_voice_skills_vendored_with_license():
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent / "agents" / "skills"
+    for name in ["humanizer", "copy-editing", "copywriting-hooks"]:
+        d = root / name
+        assert (d / "SKILL.md").stat().st_size > 500
+        assert "MIT License" in (d / "LICENSE").read_text()
+        assert "Commit:" in (d / "SOURCE.md").read_text()
+
+
+def test_rule_cards_are_short():
+    from agents import load_prompt
+
+    assert len(load_prompt("human_voice").splitlines()) <= 25
+    assert len(load_prompt("copy_edit").splitlines()) <= 15
+    assert len(load_prompt("hooks").splitlines()) <= 12
+
+
+def test_rule_cards_loaded_into_writer_and_critic(fake_llm, pf, outline, monkeypatch):
+    import agents.critic_agent as ca
+    import agents.writing_agent as wa
+
+    systems = []
+    orig = fake_llm.complete
+    monkeypatch.setattr(call_llm, "complete", lambda p, **k: systems.append(k.get("system")) or orig(p, **k))
+    _script_writing(fake_llm)
+    wa.run_writing(outline, pf, session_id="t")
+    assert any(s and "HUMAN VOICE" in s and "OPENING HOOK" in s for s in systems)
+    budget = outline.target_words // (len(outline.sections) + 2)
+    assert any(f"About {budget} words" in str(p) for p in fake_llm.prompts)
+    monkeypatch.setattr(ca, "safe_deep_agent", lambda **kw: kw["system_prompt"])
+    sp = ca.build_critic_agent()
+    assert "HUMAN VOICE" in sp and "COPY EDIT" in sp and "OPENING HOOK" not in sp
+    fake_llm.say({"score": 8, "approved": True})
+    ca.run_critic(Draft(title="t", slug="s", markdown="x"), outline, session_id="t")
+    assert "HUMAN VOICE" in str(fake_llm.prompts[-1]) and "COPY EDIT" in str(fake_llm.prompts[-1])
+
+
+def test_readability_minutes_and_tells():
+    from agents.tools.readability import ai_tells, reading_minutes
+
+    md = "word " * 400 + "\n```py\n" + "x = 1\n" * 500 + "```\n![a b c d](https://x/y.png)\n"
+    assert reading_minutes(md) == 2.0
+    bad = "Let's delve into the tapestry. It's not just fast, it's robust — really — good. In conclusion, hi."
+    assert {"delve", "tapestry", "robust", "in conclusion", "it's not just X, it's Y", "em-dash chain"} <= set(ai_tells(bad))
+    assert ai_tells("I broke the index, then fixed it. Don't delvement.") == []
+    assert ai_tells("```\ndelve\n```\nclean") == []
+
+
+def test_planner_caps_sections_and_words(fake_llm, pf):
+    from agents.planning_agent import run_planning
+
+    secs = [{"heading": f"S{i}", "needs_code": True} for i in range(7)]
+    for words in (3000, 100):
+        fake_llm.say({"title": "T", "slug": "s", "keyword": "k", "sections": secs, "target_words": words})
+        o = run_planning(ResearchBrief(ideas=[_idea()] * 5, chosen=_idea()), pf, session_id="t")
+        assert len(o.sections) == 4 and 450 <= o.target_words <= 650
+        assert sum(s.needs_code for s in o.sections) <= 2
+
+
+def _eng(fake_llm, md, **over):
+    from agents import engagement_agent
+
+    s = {"hook": 8, "clarity": 8, "skimmability": 8, "voice": 8, "overall": 8, "reading_minutes": 0.1, "ai_tells": [], **over}
+    fake_llm.say(s)
+    return engagement_agent.score(Draft(title="t", slug="s", markdown=md), session_id="t")
+
+
+def test_engagement_overrides_model_and_rule(fake_llm):
+    ok = _eng(fake_llm, "I fixed it. " * 50)
+    assert ok.engaging and ok.reading_minutes < 1 and ok.ai_tells == []
+    assert "impatient reader" in str(fake_llm.prompts[0])
+    long = _eng(fake_llm, "word " * 800)  # model claims 0.1 min; code says 4
+    assert long.reading_minutes == 4.0 and not long.engaging and any("minute read" in f for f in long.fixes)
+    robotic = _eng(fake_llm, "We delve. A tapestry. A testament. Short.")
+    assert len(robotic.ai_tells) == 3 and not robotic.engaging
+    assert not _eng(fake_llm, "fine post", overall=6).engaging
+
+
+def test_reflect_refuses_accept_when_not_engaging(fake_llm):
+    from agents.critic_agent import reflect
+    from contracts import EngagementReport
+
+    c = Critique(score=9, approved=True)
+    d = Draft(title="t", slug="s", markdown="## A\n\ntext")
+    bad = EngagementReport(hook=3, clarity=5, skimmability=5, voice=3, overall=4, engaging=False, fixes=["cut the intro"])
+    fake_llm.say({"critique_valid": True, "route": "accept"})
+    r = reflect(d, c, [], session_id="t", engagement=bad)
+    assert r.route == "writing" and "cut the intro" in r.new_issues
+    fake_llm.say({"critique_valid": True, "route": "accept"})
+    assert reflect(d, c, [], session_id="t", engagement=bad.model_copy(update={"engaging": True})).route == "accept"
+    fake_llm.say({"critique_valid": True, "route": "accept"})
+    assert reflect(d, c, [], session_id="t").route == "accept"

@@ -30,6 +30,9 @@ def build_planning_agent(pf: PocketFlowResult, *, session_id: str | None = None)
     )
 
 
+MAX_SECTIONS, MIN_WORDS, MAX_WORDS = 4, 450, 650  # 2-3 minute read
+
+
 def _slug(s: str) -> str:
     return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", s.lower())).strip("-")[:60].strip("-")
 
@@ -40,7 +43,11 @@ def _short_query(q: str) -> str:
 
 def _enforce_story(o: Outline) -> Outline:
     """Code guard for small models: >=2 tones, >=3 needs_media sections, short 1-3 word media queries."""
+    del o.sections[MAX_SECTIONS:]
+    o.target_words = min(max(o.target_words, MIN_WORDS), MAX_WORDS)
     secs = o.sections
+    for extra in [s for s in secs if s.needs_code][2:]:  # at most 2 short code blocks
+        extra.needs_code = False
     if len({s.tone for s in secs}) < 2:
         if secs:  # change only first and last section
             secs[0].tone = "funny" if secs[0].tone != "funny" else "hands-on"
