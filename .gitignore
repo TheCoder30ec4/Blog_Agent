@@ -1,0 +1,26 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets and local state (never commit)
+.env
+**/.env
+!.env.example
+*.db
+*.sqlite
+runs/
+logs/
+output/
+**/llm_cache.json
+**/logs/
+**/output/
+.claude/orchestrator/
+.claude/agents/orch-*
+.DS_Store
