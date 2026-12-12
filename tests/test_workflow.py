@@ -11,7 +11,7 @@ from agents.tools.pocketflow_tool import load_pocketflow_output
 from agents.tools.website_mcp import WebsiteClient
 from agents.tools.whatsapp_tool import NullChannel, Reply, parse_reply
 from agents.utils.call_llm import LLMUnavailable
-from contracts import Critique, Draft, MediaItem, Outline, Reflection, RepoCandidate, ResearchBrief, Section, TopicIdea, WebPage, WebResearch
+from contracts import Critique, Draft, EngagementReport, MediaItem, Outline, Reflection, RepoCandidate, ResearchBrief, Section, TopicIdea, WebPage, WebResearch
 from nodes.media_node import fill_placeholders
 from nodes.seo_node import add_footer, ensure_links
 from workflow import build_graph, drive, resume_pipeline, run_pipeline
@@ -48,6 +48,8 @@ class Harness:
             for i, n in enumerate(["alpha", "beta", "gamma"], 1)
         ]
         self.ranked_exclude: list = []
+        self.reflect_eng: list = []
+        self.engagements = [EngagementReport(hook=6, clarity=6, skimmability=6, voice=6, overall=6, reading_minutes=2.0)]
         self.cloned: list[str] = []
 
         def rank(owner, token, exclude_names=frozenset(), top_n=3):
@@ -69,8 +71,9 @@ class Harness:
                 raise item
             return item
 
-        def reflect(draft, critique, sources, session_id=None):
+        def reflect(draft, critique, sources, session_id=None, engagement=None):
             self.reflect_calls.append(sources)
+            self.reflect_eng.append(engagement)
             if self.reflections:
                 return self.reflections.pop(0)
             return Reflection(critique_valid=True, route="accept" if critique.approved else "writing",
@@ -92,6 +95,7 @@ class Harness:
             "nodes.writing_node.run_writing": writing,
             "nodes.critic_node.run_critic": critic,
             "nodes.reflect_node.reflect": reflect,
+            "nodes.reflect_node.score": lambda d, session_id=None: self.engagements.pop(0) if len(self.engagements) > 1 else self.engagements[0],
             "nodes.media_node.find_media": lambda q, **k: [photo],
             "nodes.seo_node.run_seo_optimize": lambda d, r, o, *, session_id: d,
             "nodes.human_review_node.create_preview": lambda d, s, m, t, *, token: f"https://gist.test/{t}/v{d.version}",
@@ -565,8 +569,8 @@ def test_media_hero_is_photo_then_gif_never_diagram(monkeypatch):
     monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
     out = media_node(_state("## A\n\ntext\n\n## B\n\ntext\n"), {})
     assert out["draft"].hero_image == "https://api.openverse.org/v1/images/1/thumb/"
-    assert pick_hero({}, [KINDS3[0], KINDS3[1]]) == KINDS3[1].url
-    assert pick_hero({}, [MediaItem(kind="diagram", url="https://mermaid.ink/img/x")]) == ""
+    assert pick_hero({}, [KINDS3[0], KINDS3[1]]) == (KINDS3[1].url, "")
+    assert pick_hero({}, [MediaItem(kind="diagram", url="https://mermaid.ink/img/x")]) == ("", "")
 
 
 def test_seo_image_failure_goes_back_to_media_once(h, monkeypatch):
@@ -661,3 +665,36 @@ def test_serve_message_routing(h, monkeypatch):
     main.handle_message("status", "status", args, None, h.channel)
     assert seen == [("run", "https://github.com/o/r"), ("run", "async rust"), ("redo", "blog-1")]
     assert "Idle" in h.texts
+
+
+@pytest.fixture(autouse=True)
+def _no_cover(monkeypatch):
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("", ""))
+
+
+def test_engagement_passed_to_reflect_and_in_review_message(h):
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert h.reflect_eng[0].overall == 6 and h.state()["engagement"].overall == 6
+    assert "Engagement 6/10, 2.0 min read, 0 AI-isms" in h.texts and _kind(res) == "review"
+    assert h.texts.count("Engagement 6/10") == 2  # status line + review message
+
+
+def test_long_draft_never_accepted_before_cap(h):
+    h.engagements = [EngagementReport(hook=5, clarity=5, skimmability=5, voice=5, overall=8, reading_minutes=4.1, fixes=["cut"])]
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert len(h.reflect_calls) == 3 and len(h.writes) == 3 and _kind(res) == "review"
+    assert "4.1 min read" in h.texts and "rewriting" in h.texts
+    assert any("cut" in (w["feedback"] or "") for w in h.writes[1:])
+
+
+def test_hero_from_cover_tool_with_credit_else_fallback(monkeypatch):
+    from nodes.media_node import media_node
+
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("https://images.unsplash.com/p", "Photo by A on Unsplash"))
+    out = media_node(_state("Intro para.\n\n## A\n\ntext\n"), {})
+    assert out["draft"].hero_image == "https://images.unsplash.com/p"
+    assert out["draft"].markdown.startswith("Intro para.\n\n*Photo by A on Unsplash*\n\n## A")
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("https://image.pollinations.ai/x", ""))
+    out = media_node(_state("Intro para.\n\n## A\n\ntext\n"), {})
+    assert out["draft"].hero_image == "https://image.pollinations.ai/x" and "*Photo" not in out["draft"].markdown
