@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 from agents.tools.whatsapp_tool import NullChannel, Reply, WhatsAppChannel, parse_reply
@@ -108,14 +109,16 @@ def close_with_timeout(ch, timeout_s: float = 10) -> bool:
     return not t.is_alive()
 
 
-def _finish(ch, timeout_s: float = 10) -> None:
-    """End of a one-shot CLI command: close with timeout, flush logs, force exit if close hung."""
+def _finish(ch, code: int, timeout_s: float = 10) -> None:
+    """End of a one-shot CLI command: close, flush logs, always hard-exit with code (1 if close hung).
+    neonize's non-daemon threads keep the interpreter alive after a successful close (30 min hang seen)."""
     if not close_with_timeout(ch, timeout_s):
         logging.getLogger(__name__).warning("WhatsApp close timed out; forcing exit")
-        logging.shutdown()
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os._exit(1)
+        code = 1
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 def cmd_login(_args) -> None:
@@ -127,18 +130,26 @@ def cmd_login(_args) -> None:
 
 def cmd_run(args) -> None:
     ch = ConsoleChannel() if args.dry_run else _open_channel()
+    code = 1  # stays 1 if the graph raises (or is interrupted)
     try:
         _run(args, build_graph(sqlite_saver()), ch, dry_run=args.dry_run)
+        code = 0
+    except Exception:  # noqa: BLE001 — CLI boundary: show the traceback, then exit 1
+        traceback.print_exc()
     finally:
-        _finish(ch)
+        _finish(ch, code)
 
 
 def cmd_redo(args) -> None:
     ch = _open_channel()
+    code = 1  # stays 1 if the graph raises (or is interrupted)
     try:
         _redo(args.thread, build_graph(sqlite_saver()), ch)
+        code = 0
+    except Exception:  # noqa: BLE001 — CLI boundary: show the traceback, then exit 1
+        traceback.print_exc()
     finally:
-        _finish(ch)
+        _finish(ch, code)
 
 
 def handle_message(text: str, action: str, args, graph, ch) -> None:
