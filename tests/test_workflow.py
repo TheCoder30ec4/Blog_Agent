@@ -13,7 +13,7 @@ from agents.tools.whatsapp_tool import NullChannel, Reply, parse_reply
 from agents.utils.call_llm import LLMUnavailable
 from contracts import Critique, Draft, MediaItem, Outline, RepoCandidate, ResearchBrief, Section, TopicIdea
 from nodes.media_node import fill_placeholders
-from nodes.seo_node import ensure_links
+from nodes.seo_node import add_footer, ensure_links
 from workflow import build_graph, drive, resume_pipeline, run_pipeline
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pocketflow_sample"
@@ -230,11 +230,69 @@ def test_i_seo_adds_repo_link_and_internal_link(h):
     assert ok["internal link"] and ok["external link"]
 
 
-def test_ensure_links_appends_when_no_search_link():
+def test_ensure_links_replaces_search_url_only():
     repo = RepoCandidate(name="r", full_name="o/r", url="https://github.com/o/r")
-    d = ensure_links(Draft(title="t", slug="s", markdown="## End\n\ntext"), repo, SITE + "/")
-    assert "[o/r](https://github.com/o/r)" in d.markdown and "(https://ch-varun.xyz/blog)" in d.markdown
-    assert ensure_links(d, repo, SITE).markdown == d.markdown  # idempotent
+    d = ensure_links(Draft(title="t", slug="s", markdown="[x](https://github.com/search?q=r)"), repo, SITE)
+    assert d.markdown == "[x](https://github.com/o/r)"
+
+
+def _cands(n=5, **kw):
+    return [RepoCandidate(name=f"p{i}", full_name=f"o/p{i}", url=f"https://github.com/o/p{i}", **kw) for i in range(n)]
+
+
+def _footer_of(md):
+    assert md.count("## Links & Resources") == 1
+    return md[md.index("---\n## Links & Resources"):]
+
+
+def test_footer_present_last_and_complete_after_full_run(h):
+    h.to_review()
+    md = h.state()["draft"].markdown
+    f = _footer_of(md)
+    assert md.endswith(f) and f.rstrip().endswith(f"[ch-varun.xyz/blog]({SITE}/blog)")
+    assert "https://github.com/octo/beta" in f and "https://github.com/octo" in f and SITE in f
+    assert "[alpha](https://github.com/octo/alpha)" in f and "[gamma](https://github.com/octo/gamma)" in f
+    assert "[beta](" not in f  # chosen repo excluded from related
+    assert md.count("Source code:") == 1
+    assert all(c.passed for c in h.state()["seo"].checks if c.name in ("internal link", "external link"))
+
+
+def test_footer_idempotent_across_changes_revision(h):
+    h.to_review()
+    h.reply("changes: shorter intro")
+    md = h.state()["draft"].markdown
+    assert md.endswith(_footer_of(md)) and md.count("Source code:") == 1
+
+
+def test_footer_related_capped_at_three_and_omitted_when_none():
+    repo = _cands(1)[0]
+    d = Draft(title="t", slug="s", markdown="body")
+    f = add_footer(d, repo, _cands(6), SITE, "o").markdown
+    assert f.split("Related projects:")[1].count("[p") == 3 and "[p0]" not in f.split("Related projects:")[1]
+    assert "Related projects" not in add_footer(d, repo, [repo], SITE, "o").markdown
+
+
+def test_footer_issue_link_branch():
+    d = Draft(title="t", slug="s", markdown="body")
+    a, b = _cands(2, good_first_issues=2)[0], _cands(2)[0]
+    assert "[good first issues](https://github.com/o/p0/issues?q=is%3Aissue" in add_footer(d, a, [], SITE).markdown
+    fb = add_footer(d, b, [], SITE).markdown
+    assert "[open issues](https://github.com/o/p0/issues)" in fb and "good first" not in fb
+
+
+def test_footer_contributing_only_when_has_contributing():
+    d = Draft(title="t", slug="s", markdown="body")
+    yes = add_footer(d, _cands(1, has_contributing=True)[0], [], SITE).markdown
+    no = add_footer(d, _cands(1)[0], [], SITE).markdown
+    assert "[CONTRIBUTING.md](https://github.com/o/p0/blob/HEAD/CONTRIBUTING.md)" in yes
+    assert "CONTRIBUTING" not in no
+
+
+def test_footer_escapes_brackets_in_names():
+    repo = RepoCandidate(name="a]b", full_name="o/a]b(c)", url="https://github.com/o/ab")
+    rel = RepoCandidate(name="x]y", full_name="o/x]y", url="https://github.com/o/xy")
+    md = add_footer(Draft(title="t", slug="s", markdown="b"), repo, [rel], SITE).markdown
+    assert r"[o/a\]b\(c\)](https://github.com/o/ab)" in md and r"[x\]y](https://github.com/o/xy)" in md
 
 
 def test_fill_placeholders_removes_media_without_item():

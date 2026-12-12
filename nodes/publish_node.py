@@ -11,6 +11,7 @@ from contracts import BlogState, PublishResult
 
 from ._common import cfg, fail, say, website
 from .human_review_node import approved_version
+from .seo_node import add_footer, has_footer
 
 _CROSS_ERRORS = (RuntimeError, ValueError, httpx.HTTPError)
 
@@ -23,6 +24,9 @@ def publish_node(state: BlogState, config) -> dict:
     if approved_version(rv) != d.version:  # approval was for a different draft: back to review
         say(config, f"⚠️ Approval does not match Draft v{d.version}; not publishing. Please reply to Draft v{d.version}.")
         return {"review": None, "status": "awaiting_review"}
+    base, cands = get_settings().site_base_url, state.get("candidates") or []
+    if not has_footer(d, state["repo"], cands, base):  # footer must be last at publish time
+        d = add_footer(d, state["repo"], cands, base)
     if cfg(config).get("dry_run"):
         say(config, "🧪 Dry run: approved, but nothing published.")
         return {"status": "dry_run"}
