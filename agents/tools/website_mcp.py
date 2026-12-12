@@ -40,28 +40,23 @@ class WebsiteClient:
         self._http: httpx.Client | None = None
         self._headers: dict[str, str] = {}
         self._id = 0
+        self._publish_token: object | None = None
 
     # ---- guard -------------------------------------------------------------------------
     def call_tool(self, name: str, args: dict) -> dict:
         if name not in ALLOWED_TOOLS:
             raise ToolNotAllowed(f"tool not allowed: {name}")
-        args = dict(args or {})
-        if name in ("list_items", "get_item"):
-            if args.get("kind", BLOG_KIND) not in _KIND_ALIASES:
-                raise ToolNotAllowed(f"{name}: only kind=blogs allowed, got {args.get('kind')!r}")
-            args["kind"] = BLOG_KIND
-        elif name == "create_blog":
-            blog = dict(args.get("blog") or {})
-            blog["published"] = False
-            args["blog"] = blog
+        if not isinstance(args, dict):
+            raise ToolNotAllowed("args must be a dict")
+        args = _validate(name, args)
+        if name == "create_blog":  # drafts only, set after validation
+            args["blog"]["published"] = False
         elif name == "update_blog":
-            changes = dict(args.get("changes") or {})
-            if changes.get("published"):
-                raise ToolNotAllowed("update_blog: published=True not allowed")
-            changes.pop("published", None)
-            args["changes"] = changes
-        res = self._send(name, args)
-        if name == "get_item" and isinstance(res, dict):
+            rec = self.call_tool("get_item", {"kind": BLOG_KIND, "ref": args["ref"]})
+            if not rec:
+                raise ToolNotAllowed("update_blog: ref is not a blog")
+        res = self._checkpoint(name, args)
+        if name == "get_item":
             k = res.get("kind")
             if k is not None and k not in _KIND_ALIASES:
                 raise ToolNotAllowed(f"get_item returned non-blog record (kind={k!r})")
@@ -70,17 +65,30 @@ class WebsiteClient:
     def publish_approved(self, blog_id: str, decision: ReviewDecision) -> str:
         if not isinstance(decision, ReviewDecision) or decision.action != "approve":
             raise ToolNotAllowed("publish requires an approve ReviewDecision")
-        if not blog_id:
+        if not isinstance(blog_id, str) or not blog_id:
             raise ValueError("blog_id required")
-        res = self._send(_PUBLISH, {"ref": blog_id, "published": True})
+        self.call_tool("get_item", {"kind": BLOG_KIND, "ref": blog_id})  # must be a blog
+        self._publish_token = token = object()
+        try:
+            res = self._checkpoint(_PUBLISH, {"ref": blog_id, "published": True}, token)
+        finally:
+            self._publish_token = None
         url = res.get("url") or res.get("public_url") or ""
         if not url:
-            item = self._send("get_item", {"kind": BLOG_KIND, "ref": blog_id})
+            item = self.call_tool("get_item", {"kind": BLOG_KIND, "ref": blog_id})
             url = item.get("url") or item.get("public_url") or ""
             if not url and item.get("slug"):
-                base = self._site_base()
-                url = f"{base}/blog/{item['slug']}"
+                url = f"{self._site_base()}/blog/{item['slug']}"
         return url
+
+    def _checkpoint(self, name: str, args: dict, token: object | None = None) -> dict:
+        """Single exit for every outgoing tool call."""
+        if name == _PUBLISH:
+            if token is None or token is not self._publish_token:
+                raise ToolNotAllowed("publish_blog only via publish_approved")
+        elif name not in ALLOWED_TOOLS:
+            raise ToolNotAllowed(f"tool not allowed: {name}")
+        return self._send(name, args)
 
     def _site_base(self) -> str:
         from agents.utils.settings import get_settings
@@ -105,7 +113,7 @@ class WebsiteClient:
         }
 
     def create_blog_draft(self, draft: Draft, seo: SeoReport) -> str:
-        res = self.call_tool("create_blog", {"blog": self._fields(draft, seo)})
+        res = self.call_tool("create_blog", {"blog": self._fields(draft, seo)})  # forced draft
         blog_id = res.get("id") or res.get("slug")
         if not blog_id:
             raise RuntimeError("create_blog returned no id")
@@ -190,3 +198,64 @@ def _as_list(res: Any) -> list:
             if isinstance(res.get(k), list):
                 return res[k]
     return []
+
+
+_BLOG_FIELDS = frozenset({"slug", "title", "excerpt", "tags", "content"})
+_ARG_KEYS: dict[str, frozenset[str]] = {
+    "list_items": frozenset({"kind", "include_unpublished"}),
+    "get_item": frozenset({"kind", "ref"}),
+    "create_blog": frozenset({"blog"}),
+    "update_blog": frozenset({"ref", "changes"}),
+    "get_settings": frozenset(),
+    "get_sitemap": frozenset(),
+    "refresh_sitemap": frozenset(),
+}
+_NESTED = {"create_blog": "blog", "update_blog": "changes"}
+
+
+def _no_published(obj: Any) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if str(k).lower() == "published":
+                raise ToolNotAllowed("'published' argument not allowed")
+            _no_published(v)
+    elif isinstance(obj, (list, tuple)):
+        for v in obj:
+            _no_published(v)
+
+
+def _scalar(v: Any) -> bool:
+    return v is None or isinstance(v, (str, int, float, bool))
+
+
+def _validate(name: str, args: dict) -> dict:
+    """Strict per-tool key allowlist; returns a fresh sanitized copy. Never drops silently."""
+    _no_published(args)
+    unknown = set(args) - _ARG_KEYS[name]
+    if unknown:
+        raise ToolNotAllowed(f"{name}: unknown argument(s) {sorted(map(str, unknown))}")
+    out: dict[str, Any] = {}
+    for k, v in args.items():
+        if k == _NESTED.get(name):
+            if not isinstance(v, dict):
+                raise ToolNotAllowed(f"{name}.{k} must be an object")
+            bad = set(v) - _BLOG_FIELDS
+            if bad:
+                raise ToolNotAllowed(f"{name}.{k}: unknown field(s) {sorted(map(str, bad))}")
+            for fk, fv in v.items():
+                ok = (isinstance(fv, list) and all(isinstance(t, str) for t in fv)
+                      if fk == "tags" else _scalar(fv))
+                if not ok:
+                    raise ToolNotAllowed(f"{name}.{k}.{fk}: invalid value type")
+            out[k] = dict(v)
+        elif not _scalar(v):
+            raise ToolNotAllowed(f"{name}.{k}: must be a scalar")
+        else:
+            out[k] = v
+    if "kind" in out:
+        if out["kind"] not in _KIND_ALIASES:
+            raise ToolNotAllowed(f"{name}: only kind=blogs allowed, got {out['kind']!r}")
+        out["kind"] = BLOG_KIND
+    elif name in ("list_items", "get_item"):
+        out["kind"] = BLOG_KIND
+    return out

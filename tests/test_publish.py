@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -56,13 +58,61 @@ def test_create_forces_draft(client, fake_mcp):
     assert client.create_blog_draft(DRAFT, SEO) == "b1"
     blog = fake_mcp.calls[0][1]["blog"]
     assert blog["published"] is False and blog["content"] == DRAFT.markdown
-    client.call_tool("create_blog", {"blog": {"slug": "s", "title": "t", "published": True}})
+    client.call_tool("create_blog", {"blog": {"slug": "s", "title": "t"}})
     assert fake_mcp.calls[1][1]["blog"]["published"] is False
 
 
-def test_update_never_publishes(client, fake_mcp):
-    client.call_tool("update_blog", {"ref": "a", "changes": {"title": "t", "published": False}})
-    assert "published" not in fake_mcp.calls[0][1]["changes"]
+def test_update_requires_blog_ref_and_no_published(client, fake_mcp):
+    fake_mcp.responses["get_item"] = {"id": "a", "kind": "blogs"}
+    client.update_blog_draft("a", DRAFT, SEO)
+    assert fake_mcp.names == ["get_item", "update_blog"]
+    assert "published" not in fake_mcp.calls[1][1]["changes"]
+
+
+_BAD = {
+    "create_top_level_published": ("create_blog", {"blog": {"title": "t"}, "published": True}),
+    "update_top_level_published": ("update_blog", {"ref": "a", "published": True, "changes": {}}),
+    "update_blog_key": ("update_blog", {"ref": "a", "blog": {"published": True}}),
+    "create_Published_case": ("create_blog", {"blog": {"Published": True}}),
+    "create_nested_published": ("create_blog", {"blog": {"x": {"published": True}}}),
+    "update_Published_case": ("update_blog", {"ref": "a", "changes": {"Published": True}}),
+    "update_nested_blog": ("update_blog", {"ref": "a", "changes": {"blog": {"published": True}}}),
+    "update_kind_experiences": ("update_blog", {"ref": "a", "kind": "experiences", "changes": {}}),
+    "unknown_field": ("create_blog", {"blog": {"title": "t", "image": "x"}}),
+    "dict_in_scalar": ("create_blog", {"blog": {"title": {"a": 1}}}),
+    "list_in_title": ("create_blog", {"blog": {"title": ["a"]}}),
+    "tags_not_strings": ("create_blog", {"blog": {"tags": [{"a": 1}]}}),
+    "dict_ref": ("get_item", {"kind": "blogs", "ref": {"a": 1}}),
+    "args_on_noarg_tool": ("get_settings", {"x": 1}),
+}
+
+
+@pytest.mark.parametrize("case", list(_BAD))
+def test_smuggling_refused(client, fake_mcp, case):
+    name, args = _BAD[case]
+    with pytest.raises(ToolNotAllowed):
+        client.call_tool(name, args)
+    assert fake_mcp.calls == []
+
+
+def test_update_blog_ref_not_a_blog(client, fake_mcp):
+    fake_mcp.responses["get_item"] = {"kind": "works", "id": "w"}
+    with pytest.raises(ToolNotAllowed):
+        client.call_tool("update_blog", {"ref": "w", "changes": {"title": "t"}})
+    fake_mcp.responses["get_item"] = {}
+    with pytest.raises(ToolNotAllowed):
+        client.call_tool("update_blog", {"ref": "w", "changes": {"title": "t"}})
+    assert "update_blog" not in fake_mcp.names
+
+
+def test_checkpoint_blocks_direct_publish(client, fake_mcp):
+    with pytest.raises(ToolNotAllowed):
+        client._checkpoint("publish_blog", {"ref": "a"})
+    with pytest.raises(ToolNotAllowed):
+        client._checkpoint("publish_blog", {"ref": "a"}, object())
+    with pytest.raises(ToolNotAllowed):
+        client._checkpoint("delete_item", {})
+    assert fake_mcp.calls == []
 
 
 @pytest.mark.parametrize("action", ["changes", "stop"])
@@ -78,7 +128,9 @@ def test_publish_approved_then_sitemap(client, fake_mcp):
     fake_mcp.responses["publish_blog"] = {"url": "https://site/blog/hello"}
     assert client.publish_approved("b1", ReviewDecision(action="approve")) == "https://site/blog/hello"
     client.refresh_sitemap()
-    assert fake_mcp.names == ["publish_blog", "refresh_sitemap"]
+    assert fake_mcp.names == ["get_item", "publish_blog", "refresh_sitemap"]
+    with pytest.raises(ToolNotAllowed):  # token is one-shot
+        client._checkpoint("publish_blog", {"ref": "b1"}, object())
 
 
 class FakePost:
@@ -151,3 +203,67 @@ def test_preview_fallback_file(monkeypatch, token):
     assert uri.startswith("file://")
     page = open(httpx.URL(uri).path).read()
     assert "&lt;b&gt;" in page and "<h1>" in page and SECRET not in page
+
+
+def test_devto_default_is_unpublished(monkeypatch):
+    fp = FakePost(201, {"url": "u"})
+    monkeypatch.setattr(httpx, "post", fp)
+    crosspost_tool.post_devto(DRAFT, "c", api_key=SECRET)
+    assert fp.calls[0][1]["json"]["article"]["published"] is False
+
+
+def _real_client(monkeypatch, handler):
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client",
+                        lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    return WebsiteClient("http://mcp.test/", SECRET)
+
+
+def _rpc_handler(call_result, sse=False):
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append((body.get("method"), req.headers))
+        if "id" not in body:
+            return httpx.Response(202)
+        res = call_result if body["method"] == "tools/call" else {}
+        msg = {"jsonrpc": "2.0", "id": body["id"], "result": res}
+        h = {"mcp-session-id": "sess1"}
+        if sse:
+            return httpx.Response(200, text=f"event: message\ndata: {json.dumps(msg)}\n\n",
+                                  headers={**h, "content-type": "text/event-stream"})
+        return httpx.Response(200, json=msg, headers=h)
+
+    handler.seen = seen
+    return handler
+
+
+@pytest.mark.parametrize("sse", [False, True])
+def test_real_transport_parsing(monkeypatch, sse):
+    h = _rpc_handler({"content": [{"type": "text", "text": '{"a": 1}'}]}, sse)
+    c = _real_client(monkeypatch, h)
+    assert c.get_settings() == {"a": 1}
+    assert [m for m, _ in h.seen] == ["initialize", "notifications/initialized", "tools/call"]
+    assert h.seen[-1][1]["mcp-session-id"] == "sess1"
+    assert h.seen[-1][1]["authorization"] == f"Bearer {SECRET}"
+
+
+def test_real_transport_structured_content(monkeypatch):
+    h = _rpc_handler({"structuredContent": {"result": [{"id": "1"}]}, "content": []})
+    assert _real_client(monkeypatch, h).list_blogs() == [{"id": "1"}]
+
+
+def test_real_transport_is_error(monkeypatch):
+    h = _rpc_handler({"isError": True, "content": [{"type": "text", "text": "boom"}]})
+    with pytest.raises(RuntimeError, match="boom") as e:
+        _real_client(monkeypatch, h).get_settings()
+    assert SECRET not in str(e.value)
+
+
+def test_preview_title_escaped():
+    d = DRAFT.model_copy(update={"title": "<script>alert(1)</script>"})
+    uri = preview_tool.create_preview(d, SEO, [], "t3", token=None)
+    page = open(httpx.URL(uri).path).read()
+    assert "<title>&lt;script&gt;" in page
+    assert "<title><script>" not in page

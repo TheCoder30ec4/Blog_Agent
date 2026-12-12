@@ -26,7 +26,7 @@ def _tags(tags: list[str], n: int = 4) -> list[str]:
 
 
 def post_devto(draft: Draft, canonical_url: str, *, api_key: str | None,
-               published: bool = True) -> str | None:
+               published: bool = False) -> str | None:
     if not api_key:
         log.info("devto: no api key, skipping")
         return None
