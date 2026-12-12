@@ -30,7 +30,7 @@ def writing_node(state: BlogState, config) -> dict:
         state["outline"], state["pocketflow"], feedback=_feedback(state), previous=prev, session_id=sid(state)
     )
     draft = draft.model_copy(update={"version": prev.version + 1 if prev else 1})
-    say(config, f"✍️ Draft v{draft.version} ready ({len(draft.markdown.split())} words)")
+    say(config, f"✍️ Draft v{draft.version} written ({len(draft.markdown.split())} words), critic reviewing next")
     out = {"draft": draft, "status": "writing", "critique": None, "review": None, "reflection": None}
     if state.get("review"):  # new owner round: critic and reflection get a fresh budget
         out["critic_rounds"] = 0

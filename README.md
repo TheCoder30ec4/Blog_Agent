@@ -102,3 +102,10 @@ Only the owner number is listened to; messages from anyone else are ignored.
 ## Recommended platforms
 
 Publish on your own site first, then cross-post to **Dev.to** and **Hashnode** with the canonical URL set to `https://ch-varun.xyz/blog/<slug>`. Both are developer audiences with free APIs, built-in discovery and tags, and both honour `canonical_url`, so search engines credit your domain while you still get their reach. Medium and LinkedIn have no usable publishing API for this, so they are left out.
+
+## Length gate, media and exit (M15)
+
+- When reflection hands over to media (accepted or round cap hit) and the draft reads over 3 min, `shorten_to(..., 560 words)` trims it first; the version bumps only if the text changed. A failed trim keeps the draft.
+- The writing status ("Draft vN written ... critic reviewing next") is not the review message; only "Draft vN ready for review" asks for your reply.
+- Media: an image URL appears once in the body and never repeats the hero.
+- `run` and `redo-media` close WhatsApp with a 10 s timeout and force-exit if close hangs; `serve` keeps running.

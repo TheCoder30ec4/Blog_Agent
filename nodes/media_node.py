@@ -49,6 +49,20 @@ def strip_disallowed_images(md: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", out)
 
 
+def dedupe_images(md: str, hero: str = "") -> str:
+    """Keep the first use of each image URL; drop repeats (and the hero URL) with their credit line."""
+    seen = {hero} if hero else set()
+
+    def keep(m: re.Match) -> str:
+        u = m.group(1)
+        if u in seen:
+            return ""
+        seen.add(u)
+        return m.group(0)
+
+    return re.sub(r"\n{3,}", "\n\n", _IMG_LINE.sub(keep, md))
+
+
 def _queries(outline) -> list[str]:
     base = outline.media_queries or [outline.keyword or outline.title]
     out: list[str] = []
@@ -131,6 +145,7 @@ def media_node(state: BlogState, config) -> dict:
     upd: dict = {"markdown": md}
     hero, credit = pick_hero(state, items)
     upd["hero_image"] = hero or d.hero_image
+    upd["markdown"] = dedupe_images(md, upd["hero_image"] or "")
     if hero:
         upd["markdown"] = add_cover_credit(upd["markdown"], credit)
     if state.get("redo_media"):
