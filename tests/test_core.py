@@ -241,3 +241,21 @@ def test_live_streaming_ping(model):
     chunks = list(chat.stream("Reply with: ok"))
     assert chunks
     assert any(getattr(c, "usage_metadata", None) for c in chunks)
+
+
+def test_m2_models_and_state():
+    from pydantic import ValidationError
+
+    from contracts import Reflection, SearchResult, Section, Source, WebPage, WebResearch
+
+    assert Source(kind="topic").url == ""
+    assert WebPage(url="u").kind == "article"
+    w = WebResearch(query="q", pages=[WebPage(url="u")], search_results=[SearchResult(url="u")])
+    assert w.pages[0].url == "u"
+    assert Reflection(critique_valid=True, route="accept").new_issues == []
+    with pytest.raises(ValidationError):
+        Reflection(critique_valid=True, route="bogus")
+    assert Section(heading="h").tone == "serious"
+    keys = BlogState.__annotations__
+    for k in ("source", "web_research", "reflection", "reflection_rounds"):
+        assert k in keys

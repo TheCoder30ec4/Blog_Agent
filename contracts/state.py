@@ -15,13 +15,18 @@ __all__ = [
     "Outline",
     "PocketFlowResult",
     "PublishResult",
+    "Reflection",
     "RepoCandidate",
     "ResearchBrief",
     "ReviewDecision",
     "Section",
+    "SearchResult",
     "SeoCheck",
     "SeoReport",
+    "Source",
     "TopicIdea",
+    "WebPage",
+    "WebResearch",
 ]
 
 
@@ -80,6 +85,7 @@ class Section(BaseModel):
     needs_code: bool = False
     needs_diagram: bool = False
     needs_media: bool = False
+    tone: Literal["funny", "serious", "reflective", "hands-on"] = "serious"
 
 
 class Outline(BaseModel):
@@ -148,6 +154,40 @@ class PublishResult(BaseModel):
     sitemap_refreshed: bool = False
 
 
+class Source(BaseModel):
+    kind: Literal["repo", "topic"]
+    url: str = ""
+    text: str = ""
+
+
+class SearchResult(BaseModel):
+    url: str
+    title: str = ""
+    snippet: str = ""
+
+
+class WebPage(BaseModel):
+    url: str
+    title: str = ""
+    text: str = ""
+    kind: Literal["doc", "post", "readme", "article"] = "article"
+
+
+class WebResearch(BaseModel):
+    query: str
+    pages: list[WebPage] = Field(default_factory=list)
+    search_results: list[SearchResult] = Field(default_factory=list)
+
+
+class Reflection(BaseModel):
+    critique_valid: bool
+    kept_issues: list[str] = Field(default_factory=list)
+    dropped_issues: list[str] = Field(default_factory=list)
+    new_issues: list[str] = Field(default_factory=list)
+    route: Literal["research", "planning", "writing", "accept"]
+    rationale: str = ""
+
+
 class BlogState(TypedDict, total=False):
     thread_id: str
     repo_hint: str
@@ -167,3 +207,7 @@ class BlogState(TypedDict, total=False):
     publish: PublishResult
     errors: list[str]
     status: str
+    source: Source
+    web_research: WebResearch
+    reflection: Reflection
+    reflection_rounds: int
