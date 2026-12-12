@@ -129,8 +129,18 @@ update_devto(article: str, draft: Draft, canonical_url: str, api_key: str | None
 research_topic(web: WebResearch, session_id: str | None = None) -> ResearchBrief
     # grounded only in fetched pages; references = page URLs
 # agents/critic_agent.py
-reflect(draft: Draft, critique: Critique, sources: list[str], session_id: str | None = None) -> Reflection
+reflect(draft: Draft, critique: Critique, sources: list[str], session_id: str | None = None,
+        engagement: EngagementReport | None = None) -> Reflection
+    # engagement.engaging False -> never route "accept"; route "writing" with engagement.fixes as new_issues
+# agents/engagement_agent.py
+score(draft: Draft, session_id: str | None = None) -> EngagementReport
+    # "impatient reader" persona; hook/clarity/skimmability/voice/overall 0-10 from the model;
+    # reading_minutes (200 wpm, code+images excluded) and ai_tells come from agents/tools/readability.py
+    # and override the model; engaging = overall >= 7 and reading_minutes <= 3 and len(ai_tells) <= 2
 ```
+
+Posts are a 2-3 minute read: planner emits max 4 sections (intro and wrap-up included) and
+`Outline.target_words` 450-650 (default 550); writer splits it into per-section word budgets.
 
 New state keys: `source`, `web_research`, `reflection`, `reflection_rounds`. `Section.tone` defaults to "serious".
 

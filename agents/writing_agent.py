@@ -24,13 +24,17 @@ class _Meta(BaseModel):
     tags: list[str] = []
 
 
+def _system() -> str:
+    return "\n\n".join([persona("writer"), load_prompt("writing"), load_prompt("human_voice"), load_prompt("hooks")])
+
+
 def build_writing_agent(pf: PocketFlowResult, *, session_id: str | None = None):
     model = call_llm.get_model("writing", session_id=session_id)
     tools = make_read_tools(pf)
     return safe_deep_agent(
         model=model,
         tools=tools,
-        system_prompt=persona("writer") + "\n\n" + load_prompt("writing"),
+        system_prompt=_system(),
         subagents=build_subagents(["code_writer", "diagram"], tools, model),
         name="writing",
     )
@@ -60,7 +64,8 @@ def run_writing(
     session_id: str,
 ) -> Draft:
     sid = session_id
-    sys_prompt = persona("writer") + "\n\n" + load_prompt("writing")
+    sys_prompt = _system()
+    budget = max(40, outline.target_words // (len(outline.sections) + 2))  # words per part (incl. intro, wrap-up)
     kw = outline.keyword
     notes = run_deep(
         build_writing_agent(pf, session_id=sid),
@@ -74,7 +79,7 @@ def run_writing(
 
     parts = [
         write(
-            f"Write the introduction (80-120 words) for the post '{outline.title}' for {outline.audience or 'engineers'}. "
+            f"Write the introduction (about {budget} words, open with a hook) for the post '{outline.title}' for {outline.audience or 'engineers'}. "
             f"Use the exact phrase '{kw}' within the first 50 words.",
             outline.title,
         )
@@ -85,14 +90,14 @@ def run_writing(
     dmod, n_media, n_diag = load_module("diagram"), 0, 0
     all_mermaid = [m for c in pf.chapters for m in c.mermaid]
     for sec in outline.sections:
-        parts.append(_section(sec, write, dmod, pf, sid, previous, media or [], n_media, n_diag, all_mermaid))
+        parts.append(_section(sec, write, budget, dmod, pf, sid, previous, media or [], n_media, n_diag, all_mermaid))
         n_media += sec.needs_media
         n_diag += sec.needs_diagram
 
     url = _repo_url(pf)
     concl = write(
-        f"Write a short conclusion (60-100 words) for '{outline.title}' that recaps the key takeaways and "
-        f"ends with a call to action to explore the repository at {url}.",
+        f"Write a wrap-up (about {budget // 2} words, no recap list, no 'In conclusion') for '{outline.title}' "
+        f"ending with one concrete next step: explore the repository at {url}.",
         outline.title,
     )
     if url not in concl:
@@ -116,12 +121,12 @@ def run_writing(
     )
 
 
-def _section(sec: Section, write, dmod, pf, sid, previous, media, n_media, n_diag, all_mermaid) -> str:
+def _section(sec: Section, write, budget: int, dmod, pf, sid, previous, media, n_media, n_diag, all_mermaid) -> str:
     query = sec.heading + " " + " ".join(sec.points)
     prev = _prev_section(previous, sec.heading)
     extra = f"Previous version of this section (improve it):\n{prev}\n" if prev else ""
     task = (
-        f"Write the section '{sec.heading}' (do not output the heading). Tone: {sec.tone}. Cover: "
+        f"Write the section '{sec.heading}' (do not output the heading). About {budget} words. Tone: {sec.tone}. Cover: "
         + "; ".join(sec.points or [sec.heading])
     )
     out = [f"## {sec.heading}", write(task, query, extra)]

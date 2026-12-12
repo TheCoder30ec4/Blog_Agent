@@ -11,6 +11,7 @@ __all__ = [
     "Chapter",
     "Critique",
     "Draft",
+    "EngagementReport",
     "MediaItem",
     "Outline",
     "PocketFlowResult",
@@ -95,7 +96,7 @@ class Outline(BaseModel):
     secondary_keywords: list[str] = Field(default_factory=list)
     audience: str = ""
     sections: list[Section]
-    target_words: int = 1500
+    target_words: int = 550  # 2-3 minute read (450-650)
     media_queries: list[str] = Field(default_factory=list)
 
 
@@ -178,6 +179,20 @@ class WebResearch(BaseModel):
     query: str
     pages: list[WebPage] = Field(default_factory=list)
     search_results: list[SearchResult] = Field(default_factory=list)
+
+
+class EngagementReport(BaseModel):
+    """Impatient-reader score. reading_minutes / ai_tells are deterministic (agents/tools/readability.py)."""
+
+    hook: int = Field(ge=0, le=10)
+    clarity: int = Field(ge=0, le=10)
+    skimmability: int = Field(ge=0, le=10)
+    voice: int = Field(ge=0, le=10)
+    overall: int = Field(ge=0, le=10)
+    reading_minutes: float = 0.0
+    ai_tells: list[str] = Field(default_factory=list)
+    fixes: list[str] = Field(default_factory=list)
+    engaging: bool = False  # overall >= 7 and reading_minutes <= 3 and len(ai_tells) <= 2
 
 
 class Reflection(BaseModel):
