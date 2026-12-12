@@ -1,0 +1,21 @@
+name: codeql
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  codeql:
+    name: codeql
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: github/codeql-action/init@v3.28.0
+        with:
+          languages: python, actions
+      - uses: github/codeql-action/analyze@v3.28.0
