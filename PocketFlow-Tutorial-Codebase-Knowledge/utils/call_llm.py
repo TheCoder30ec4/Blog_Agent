@@ -1,14 +1,20 @@
-from google import genai
 import os
+import sys
 import logging
 import json
-import requests
 from datetime import datetime
+from pathlib import Path
 from dotenv import load_dotenv
-from langchain_openai import ChatOpenAI
 
 
 load_dotenv()  # Load environment variables from .env file if present
+
+# Blog_Agent's gateway factory (agents/utils/call_llm.py) is the only LLM path for the default provider.
+# Append (not insert) so PocketFlow's own nodes.py / utils still win module lookup.
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
+from agents.utils import call_llm as gateway  # noqa: E402
 
 # Configure logging
 log_directory = os.getenv("LOG_DIR", "logs")
@@ -58,89 +64,13 @@ def get_llm_provider():
 
 
 def _call_llm_provider(prompt: str) -> str:
-    """
-    Call an LLM provider based on environment variables.
-    Environment variables:
-    - LLM_PROVIDER: "OLLAMA" or "XAI"
-    - <provider>_MODEL: Model name (e.g., OLLAMA_MODEL, XAI_MODEL)
-    - <provider>_BASE_URL: Base URL without endpoint (e.g., OLLAMA_BASE_URL, XAI_BASE_URL)
-    - <provider>_API_KEY: API key (e.g., OLLAMA_API_KEY, XAI_API_KEY; optional for providers that don't require it)
-    The endpoint /v1/chat/completions will be appended to the base URL.
+    """Default provider: Blog_Agent gateway factory (LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, CF_ACCESS_* from settings).
+
+    Session tag: BLOG_AGENT_SESSION_ID (the blog thread_id) when set.
     """
     logger.info(f"PROMPT: {prompt}") # log the prompt
+    return gateway.complete(prompt, session_id=os.getenv("BLOG_AGENT_SESSION_ID"))
 
-    # Read the provider from environment variable
-    provider = os.environ.get("LLM_PROVIDER")
-    if not provider:
-        raise ValueError("LLM_PROVIDER environment variable is required")
-
-    # Construct the names of the other environment variables
-    model_var = f"{provider}_MODEL"
-    base_url_var = f"{provider}_BASE_URL"
-    api_key_var = f"{provider}_API_KEY"
-
-    # Read the provider-specific variables
-    model = os.environ.get(model_var)
-    base_url = os.environ.get(base_url_var)
-    api_key = os.environ.get(api_key_var, "")  # API key is optional, default to empty string
-
-    # Validate required variables
-    if not model:
-        raise ValueError(f"{model_var} environment variable is required")
-    if not base_url:
-        raise ValueError(f"{base_url_var} environment variable is required")
-
-    # # Append the endpoint to the base URL
-    # url = f"{base_url}/v1/chat/completions"
-
-    # # Configure headers and payload based on provider
-    # headers = {
-    #     "Content-Type": "application/json",
-    #     "X-Session-Id": f"session-{datetime.now().strftime('%Y%m%d%H%M%S')}"  # Unique session ID for logging
-    # }
-    # if api_key:  # Only add Authorization header if API key is provided
-    #     headers["Authorization"] = f"Bearer {api_key}"
-        
-    
-
-    # payload = {
-    #     "model": model,
-    #     "messages": [{"role": "user", "content": prompt}]
-    # }
-    
-    
-
-
-    try:
-        r = requests.post(
-        "https://llm-gateway.ch-varun.xyz/v1/chat/completions",
-        headers={
-            "Authorization": f"Bearer {os.environ['OPENAI_API_KEY']}",
-            "CF-Access-Client-Id": os.environ["CF_ACCESS_CLIENT_ID"],
-            "CF-Access-Client-Secret": os.environ["CF_ACCESS_CLIENT_SECRET"],
-        },
-        json={"model": os.environ.get("LLM_MODEL", "gemma4:e2b"),
-              "messages": [{"role": "user", "content": prompt}]},
-        timeout=300,
-    )
-        r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
-    except requests.exceptions.HTTPError as e:
-        error_message = f"HTTP error occurred: {e}"
-        try:
-            error_details = r.json().get("error", "No additional details")
-            error_message += f" (Details: {error_details})"
-        except:
-            pass
-        raise Exception(error_message)
-    except requests.exceptions.ConnectionError:
-        raise Exception(f"Failed to connect to {provider} API. Check your network connection.")
-    except requests.exceptions.Timeout:
-        raise Exception(f"Request to {provider} API timed out.")
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"An error occurred while making the request to {provider}: {e}")
-    except ValueError:
-        raise Exception(f"Failed to parse response as JSON from {provider}. The server might have returned an invalid response.")
 
 # By default, we Google Gemini 2.5 pro, as it shows great performance for code understanding
 def call_llm(prompt: str, use_cache: bool = True) -> str:
@@ -159,7 +89,7 @@ def call_llm(prompt: str, use_cache: bool = True) -> str:
     provider = get_llm_provider()
     if provider == "GEMINI":
         response_text = _call_llm_gemini(prompt)
-    else:  # generic method using a URL that is OpenAI compatible API (Ollama, ...)
+    else:  # default: Blog_Agent gateway (agents/utils/call_llm.py)
         response_text = _call_llm_provider(prompt)
 
     # Log the response
@@ -177,6 +107,8 @@ def call_llm(prompt: str, use_cache: bool = True) -> str:
 
 
 def _call_llm_gemini(prompt: str) -> str:
+    from google import genai  # lazy: google-genai is only needed on the GEMINI path
+
     if os.getenv("GEMINI_PROJECT_ID"):
         client = genai.Client(
             vertexai=True,
