@@ -11,7 +11,7 @@ from agents.tools.pocketflow_tool import load_pocketflow_output
 from agents.tools.website_mcp import WebsiteClient
 from agents.tools.whatsapp_tool import NullChannel, Reply, parse_reply
 from agents.utils.call_llm import LLMUnavailable
-from contracts import Critique, Draft, MediaItem, Outline, RepoCandidate, ResearchBrief, Section, TopicIdea
+from contracts import Critique, Draft, MediaItem, Outline, Reflection, RepoCandidate, ResearchBrief, Section, TopicIdea, WebPage, WebResearch
 from nodes.media_node import fill_placeholders
 from nodes.seo_node import add_footer, ensure_links
 from workflow import build_graph, drive, resume_pipeline, run_pipeline
@@ -32,6 +32,8 @@ class Harness:
         self.writes: list[dict] = []
         self.critiques: list[Critique | Exception] = []
         self.critic_calls = 0
+        self.reflections: list = []  # scripted Reflection routes; default mimics the critic verdict
+        self.reflect_calls: list[list[str]] = []
         self.devto: list[tuple] = []
         self.hashnode: list[tuple] = []
         fake_mcp.responses.update(
@@ -67,12 +69,21 @@ class Harness:
                 raise item
             return item
 
+        def reflect(draft, critique, sources, session_id=None):
+            self.reflect_calls.append(sources)
+            if self.reflections:
+                return self.reflections.pop(0)
+            return Reflection(critique_valid=True, route="accept" if critique.approved else "writing",
+                              kept_issues=list(critique.issues))
+
         outline = Outline(
             title="Sample Flows", slug="sample-flows", keyword="flows", media_queries=["flow"],
             sections=[Section(heading="Intro", needs_diagram=True, needs_media=True)],
         )
         brief = TopicIdea(title="Sample Flows", concept="c")
-        photo = MediaItem(kind="photo", url="https://img.test/p.jpg", alt="a photo", credit="Ann", license="CC0")
+        photo = MediaItem(kind="photo", url="https://api.openverse.org/v1/images/0/thumb/", alt="a photo", credit="Ann", license="CC0")
+        self.outline_fn = outline
+        self.outline_fn = outline
         patches = {
             "nodes.select_repo_node.rank_repos": rank,
             "nodes.pocketflow_node.run_pocketflow": pocketflow,
@@ -80,6 +91,7 @@ class Harness:
             "nodes.planning_node.run_planning": lambda b, pf, *, session_id: outline,
             "nodes.writing_node.run_writing": writing,
             "nodes.critic_node.run_critic": critic,
+            "nodes.reflect_node.reflect": reflect,
             "nodes.media_node.find_media": lambda q, **k: [photo],
             "nodes.seo_node.run_seo_optimize": lambda d, r, o, *, session_id: d,
             "nodes.human_review_node.create_preview": lambda d, s, m, t, *, token: f"https://gist.test/{t}/v{d.version}",
@@ -225,7 +237,7 @@ def test_i_seo_adds_repo_link_and_internal_link(h):
     assert "https://github.com/octo/beta" in md and "github.com/search" not in md
     assert f"]({SITE}/blog)" in md
     assert "{{" not in md and "mermaid.ink/img/" in md and "```mermaid" not in md
-    assert "https://img.test/p.jpg" in md and "*Ann / CC0*" in md
+    assert "https://api.openverse.org/v1/images/0/thumb/" in md and "*Ann / CC0*" in md
     ok = {c.name: c.passed for c in h.state()["seo"].checks}
     assert ok["internal link"] and ok["external link"]
 
@@ -432,3 +444,220 @@ def test_sqlite_checkpoint_survives_new_graph_instance(h, tmp_path):
     g2 = build_graph(sqlite_saver(tmp_path))  # "restart"
     res = resume_pipeline("t9", "3", graph=g2, **h.inj)
     assert _kind(res) == "review" and h.cloned == ["https://github.com/octo/gamma"]
+
+
+# ---- M5: topic mode, reflection loop, media placement, redo-media -------------------------------------------------
+
+
+class TopicKit:
+    """Fakes for the topic path; counts fetches and syntheses."""
+
+    def __init__(self, monkeypatch):
+        self.fetched: list = []
+        self.synth = 0
+        page = WebPage(url="https://docs.test/a", title="A", text="alpha text")
+        topic = TopicIdea(title="Async Rust", concept="c")
+
+        def fetch(source):
+            self.fetched.append(source)
+            return WebResearch(query=source.url or source.text, pages=[page, WebPage(url="https://docs.test/b", text="b")])
+
+        def synth(web, session_id=None):
+            self.synth += 1
+            return ResearchBrief(ideas=[topic], chosen=topic)
+
+        monkeypatch.setattr("nodes.web_research_node.fetch_web", fetch)
+        monkeypatch.setattr("nodes.web_research_node.synthesize", synth)
+
+
+def test_topic_run_skips_pocketflow_and_repo_ranking(h, monkeypatch):
+    kit = TopicKit(monkeypatch)
+    res = h.start(topic="async rust")
+    assert _kind(res) == "review" and not h.cloned and not h.ranked_exclude
+    assert kit.fetched[0].kind == "topic" and kit.fetched[0].text == "async rust"
+    md = h.state()["draft"].markdown
+    assert "https://docs.test/a" in md and "## Links & Resources" in md and "github.com/search" not in md
+    assert h.reflect_calls == [["https://docs.test/a", "https://docs.test/b"]]
+    h.no_publish()
+
+
+def test_non_github_url_is_topic_and_github_url_is_repo(h, monkeypatch):
+    kit = TopicKit(monkeypatch)
+    h.start(topic="https://blog.test/post")
+    assert kit.fetched[0].url == "https://blog.test/post" and not h.cloned
+    h2 = Harness(monkeypatch, h.mcp, h.tmp)
+    res = h2.start(topic="https://github.com/octo/delta")
+    assert _kind(res) == "review" and h2.cloned == ["https://github.com/octo/delta"]
+
+
+def test_web_research_failure_ends_with_message(h, monkeypatch):
+    TopicKit(monkeypatch)
+    monkeypatch.setattr("nodes.web_research_node.fetch_web", lambda s: WebResearch(query="x"))
+    res = h.start(topic="nothing")
+    assert "__interrupt__" not in res and h.state()["status"] == "failed" and "found nothing" in h.texts
+    h.no_publish()
+
+
+def test_reflect_routes_back_to_planning_then_accepts(h, monkeypatch):
+    plans = []
+    orig = h.outline_fn
+    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, session_id: plans.append(1) or orig)
+    h.reflections = [Reflection(critique_valid=True, route="planning", new_issues=["restructure"]),
+                     Reflection(critique_valid=True, route="accept")]
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert len(plans) == 2 and h.critic_calls == 2 and len(h.writes) == 2
+    assert "restructure" in h.writes[1]["feedback"]
+    assert h.state()["reflection_rounds"] == 2 and _kind(res) == "review"
+
+
+def test_reflect_capped_at_three_rounds(h):
+    h.reflections = [Reflection(critique_valid=True, route="writing", kept_issues=["x"]) for _ in range(10)]
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert len(h.reflect_calls) == 3 and len(h.writes) == 3 and _kind(res) == "review"
+
+
+def test_topic_research_route_reuses_fetched_pages(h, monkeypatch):
+    kit = TopicKit(monkeypatch)
+    h.reflections = [Reflection(critique_valid=True, route="research", new_issues=["more facts"]),
+                     Reflection(critique_valid=True, route="accept")]
+    h.start(topic="async rust")
+    assert len(kit.fetched) == 1 and kit.synth == 2 and len(h.reflect_calls) == 2
+
+
+def _state(md, outline_q=("flow",)):
+    return {"draft": Draft(title="t", slug="s", markdown=md),
+            "outline": Outline(title="t", slug="s", keyword="k", media_queries=list(outline_q),
+                               sections=[Section(heading="x")])}
+
+
+KINDS3 = [
+    MediaItem(kind="meme", url="https://i.imgflip.com/m.jpg", alt="m"),
+    MediaItem(kind="gif", url="https://media.giphy.com/g.gif", alt="g"),
+    MediaItem(kind="photo", url="https://api.openverse.org/v1/images/1/thumb/", alt="p"),
+    MediaItem(kind="photo", url="https://api.openverse.org/v1/images/2/thumb/", alt="p2"),
+]
+
+
+def test_media_auto_inserts_one_of_each_under_h2s(monkeypatch):
+    from nodes.media_node import media_node
+
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
+    md = "".join(f"## H{i}\n\ntext {i}\n\n" for i in range(5))
+    out = media_node(_state(md), {})
+    new = out["draft"].markdown
+    assert "{{" not in new and [m.kind for m in out["media"]] == ["photo", "gif", "meme"]
+    assert new.index("## H0") < new.index("images/1/") < new.index("## H1")  # first H2
+    assert new.index("## H2") < new.index("giphy") < new.index("## H3")  # middle
+    assert new.index("## H3") < new.index("imgflip") < new.index("## H4")  # last-but-one
+
+
+def test_media_no_unresolved_placeholders_even_without_items(monkeypatch):
+    from nodes.media_node import media_node
+
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: [])
+    out = media_node(_state("## A\n\n![x]({{media:2}})\n\n![d]({{diagram:0}})\n"), {})
+    assert "{{" not in out["draft"].markdown
+
+
+def test_media_hero_is_photo_then_gif_never_diagram(monkeypatch):
+    from nodes.media_node import media_node, pick_hero
+
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
+    out = media_node(_state("## A\n\ntext\n\n## B\n\ntext\n"), {})
+    assert out["draft"].hero_image == "https://api.openverse.org/v1/images/1/thumb/"
+    assert pick_hero({}, [KINDS3[0], KINDS3[1]]) == KINDS3[1].url
+    assert pick_hero({}, [MediaItem(kind="diagram", url="https://mermaid.ink/img/x")]) == ""
+
+
+def test_seo_image_failure_goes_back_to_media_once(h, monkeypatch):
+    calls = []
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: calls.append(1) or [])
+    monkeypatch.setattr(
+        "nodes.writing_node.run_writing",
+        lambda *a, **k: Draft(title="Sample Flows", slug="sample-flows", markdown="## Intro\n\nplain text only.\n"),
+    )
+    res = h.start(repo_hint="https://github.com/octo/delta")
+    assert len(calls) == 2 and _kind(res) == "review"  # one retry, then on to review
+    assert h.critic_calls == 1  # not back to writing
+
+
+def test_publish_only_after_approve_of_current_version(h):
+    h.start(repo_hint="https://github.com/octo/delta")
+    h.reply("changes: tighter")
+    h.no_publish()
+    h.reply("approve")
+    assert h.mcp.names.count("publish_blog") == 1 and h.state()["review"].feedback == "approved draft v2"
+
+
+def _published(h, monkeypatch):
+    h.devto_updates = []
+    monkeypatch.setattr(
+        "nodes.publish_node.update_devto", lambda art, d, canon, key: h.devto_updates.append((art, canon, d)) or art
+    )
+    h.start(repo_hint="https://github.com/octo/delta")
+    h.reply("approve")
+    assert h.state()["status"] == "published"
+    d = h.state()["draft"]
+    bad = d.model_copy(update={"markdown": d.markdown + "\n\n![x](https://evil.test/x.png)\n"})
+    h.graph.update_state({"configurable": {"thread_id": "t1"}}, {"draft": bad})
+
+
+def test_redo_media_updates_site_and_devto_only_after_approve(h, monkeypatch):
+    from workflow import redo_media
+
+    _published(h, monkeypatch)
+    new = MediaItem(kind="photo", url="https://api.openverse.org/v1/images/9/thumb/", alt="new")
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: [new])
+    before = list(h.mcp.names)
+    res = redo_media("t1", graph=h.graph, **h.inj)
+    assert _kind(res) == "review" and res["__interrupt__"][0].value["draft_version"] == 2
+    assert h.mcp.names == before and not h.devto_updates  # live post untouched before approve
+    md = h.state()["draft"].markdown
+    assert "evil.test" not in md and "{{" not in md and h.state()["draft"].hero_image == new.url
+    h.reply("approve")
+    assert h.mcp.names.count("update_blog") == 1 and h.mcp.names.count("publish_blog") == 1
+    art, canon, d = h.devto_updates[0]
+    assert art == "https://dev.to/x" and canon == f"{SITE}/blog/sample-flows" and "evil.test" not in d.markdown
+    assert len(h.devto) == 1  # no second create
+
+
+def test_redo_media_stop_changes_nothing(h, monkeypatch):
+    from workflow import redo_media
+
+    _published(h, monkeypatch)
+    redo_media("t1", graph=h.graph, **h.inj)
+    h.reply("stop")
+    assert h.mcp.names.count("update_blog") == 0 and not h.devto_updates
+
+
+def test_redo_media_needs_published_thread(h):
+    from workflow import redo_media
+
+    h.start(repo_hint="https://github.com/octo/delta")
+    with pytest.raises(ValueError):
+        redo_media("t1", graph=h.graph, **h.inj)
+
+
+def test_log_redaction_filter():
+    import logging
+
+    from main import RedactFilter, redact
+
+    assert redact("GET https://x/y?api_key=SECRET&q=1 key=abc Bearer tok.en-1") == "GET https://x/y?api_key=***&q=1 key=*** Bearer ***"
+    rec = logging.LogRecord("n", logging.INFO, "f", 1, "url %s", ("https://a/b?api_key=ZZZ",), None)
+    assert RedactFilter().filter(rec) and "ZZZ" not in rec.getMessage()
+
+
+def test_serve_message_routing(h, monkeypatch):
+    import main
+
+    seen = []
+    monkeypatch.setattr(main, "_run", lambda args, graph, ch, **k: seen.append(("run", args.topic)))
+    monkeypatch.setattr(main, "_redo", lambda thread, graph, ch: seen.append(("redo", thread)))
+    args = type("A", (), {})()
+    main.handle_message("new https://github.com/o/r", "unknown", args, None, h.channel)
+    main.handle_message("new async rust", "unknown", args, None, h.channel)
+    main.handle_message("redo-media blog-1", "unknown", args, None, h.channel)
+    main.handle_message("status", "status", args, None, h.channel)
+    assert seen == [("run", "https://github.com/o/r"), ("run", "async rust"), ("redo", "blog-1")]
+    assert "Idle" in h.texts

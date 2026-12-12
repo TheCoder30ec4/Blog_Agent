@@ -2,25 +2,36 @@
 
 Turns one of your GitHub repos into a published blog post, with you approving every step that matters over WhatsApp.
 
-Pipeline: pick a repo, analyse it with PocketFlow, research and plan with deep agents, write, self-critique (max 3 rounds), add diagrams and media, SEO-fix, save a draft on your website, send you a preview, and publish only after you reply `approve`. Every post ends with a `## Links & Resources` footer (repo, issues, contributing guide, GitHub profile, related projects, your website). Then it cross-posts to Dev.to and Hashnode with a canonical URL pointing at your site.
+Pipeline: pick a repo (or give a link or topic, see below), analyse it with PocketFlow, research and plan with deep agents, write, self-critique with a reflection loop (max 3 rounds), add diagrams and media, SEO-fix, save a draft on your website, send you a preview, and publish only after you reply `approve`. Every post ends with a `## Links & Resources` footer (repo, issues, contributing guide, GitHub profile, related projects, your website). Then it cross-posts to Dev.to and Hashnode with a canonical URL pointing at your site.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    A[select_repo] -->|no hint| B{{choose_repo: interrupt, 1/2/3}}
+    I[intake] -->|github repo url or nothing| A[select_repo]
+    I -->|other link or free text| W[web_research: DuckDuckGo + fetch, then topic brief]
+    A -->|no hint| B{{choose_repo: interrupt, 1/2/3}}
     A -->|repo hint| C
     B --> C[pocketflow]
-    C --> D[research] --> E[planning] --> F[writing]
-    F --> G[critic]
-    G -->|not approved, rounds < 3| F
-    G --> H[media] --> I[seo] --> J[review_prepare: site draft + preview]
+    C --> D[research] --> E[planning]
+    W --> E
+    E --> F[writing] --> G[critic] --> R[reflect]
+    R -->|route: research, rounds < 3| D
+    R -->|route: research, topic path: pages reused| W
+    R -->|route: planning| E
+    R -->|route: writing| F
+    R -->|accept, or 3 rounds done| H[media]
+    H --> S[seo]
+    S -->|no images, first time| H
+    S --> J[review_prepare: site draft + preview]
     J --> K{{human_review: interrupt}}
     K -->|changes: ...| F
     K -->|stop| Z((END))
     K -->|approve| L[publish: site, sitemap, Dev.to, Hashnode]
     L --> Z
 ```
+
+The agents use personas (researcher, writer, critic). After the critic, the critic re-reads its own critique against the draft and the sources (`reflect`) and picks where to loop back: more research, a new plan, a rewrite, or accept. At most 3 reflection rounds; then the run moves on.
 
 State is checkpointed in SQLite (`runs/checkpoints.sqlite`), so a run survives restarts and can be resumed by thread id. Any LLM outage (qwen3.5:4b then gemma4:e2b both down) ends the run cleanly with a WhatsApp notice.
 
@@ -45,10 +56,28 @@ uv run python main.py whatsapp-login           # scan the QR once, sends a test 
 uv run python main.py run                      # rank repos, ask you to pick, run to completion
 uv run python main.py run --repo https://github.com/you/project
 uv run python main.py run --dry-run            # console I/O, never publishes
-uv run python main.py serve                    # long-running: WhatsApp "new" / "start" / "status"
+uv run python main.py run --topic "async rust patterns"   # topic mode: free text, or any non-GitHub link
+uv run python main.py serve                    # long-running: WhatsApp "new <link or topic>" / "redo-media <thread>" / "status"
+uv run python main.py redo-media THREAD        # rebuild media of a published post
 uv run python main.py resume THREAD "approve"  # continue a paused thread
 uv run pytest -q -m 'not live'                 # offline tests
 ```
+
+## Topic mode
+
+Send `new <link or topic>` on WhatsApp (or `run --topic ...`):
+
+- `new https://github.com/owner/repo` runs the repo path (PocketFlow).
+- `new https://example.com/article` or `new async rust patterns` runs the topic path: no PocketFlow, no repo. The agent searches DuckDuckGo (HTML endpoint, no API key, best effort and rate limited) or fetches the link plus pages it links to (SSRF-guarded fetch, X/Twitter links via fxtwitter), writes only from those pages, and ends the post with a Sources footer.
+- `new` alone ranks your repos as before.
+
+## Media and redo-media
+
+The media step searches photos (Openverse), GIFs (GIPHY) and memes (Imgflip). If the writer left no `{{media:N}}` placeholders, one photo, one GIF and one meme are inserted under spread-out H2 headings. If SEO finds no images the run goes back to media once. The cover (`hero_image`) is the first photo, else the first GIF.
+
+`redo-media <thread>` (WhatsApp or `main.py redo-media THREAD`) takes the published draft of that thread, strips images on hosts the site blocks, rebuilds media and diagrams, bumps the draft version and sends a preview. Only after you reply `approve` to that version are the site (update in place, stays published) and the Dev.to article updated. `changes` re-rolls the media, `stop` leaves the live post untouched.
+
+Site CSP: blog images may only come from `mermaid.ink`, `api.openverse.org`, `media*.giphy.com` and `i.imgflip.com`.
 
 ## WhatsApp flow
 
@@ -68,7 +97,7 @@ Only the owner number is listened to; messages from anyone else are ignored.
 - The graph routes to `publish` only from an `approve` decision, and the publish node re-checks it.
 - Approval is bound to the draft version you were shown ("approved draft vN"). Messages queued before a question are discarded ("Ignored N earlier message(s)"), so a stale `approve` can never publish a draft you did not see; publish refuses if the approved version differs from the current draft.
 - Dry-run never publishes. Cross-post failures are logged and reported, and never block the site publish.
-- Secrets come from env/`.env` only and are never printed.
+- Secrets come from env/`.env` only and are never printed; logs redact `api_key=`/`key=` query params and `Bearer` tokens, and httpx/httpcore log at WARNING. The WhatsApp client is closed when a run ends, also after a failure.
 
 ## Recommended platforms
 

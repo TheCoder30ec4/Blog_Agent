@@ -13,11 +13,21 @@ import openai
 from agents.tools.whatsapp_tool import NullChannel
 from agents.utils.call_llm import LLMUnavailable
 from agents.utils.settings import REPO_ROOT, get_settings
+from contracts import BlogState
 
 log = logging.getLogger(__name__)
 
 LLM_DOWN_MSG = "LLM unavailable on qwen3.5:4b and gemma4:e2b: consider an alternative model"
 MAX_CRITIC_ROUNDS = 3
+MAX_REFLECTION_ROUNDS = 3
+
+
+class FlowState(BlogState, total=False):
+    """Graph-only flags (BlogState lives in contracts/ and is not ours to change)."""
+
+    redo_media: bool  # rebuild media of a published post; publish = update in place
+    media_retried: bool  # seo sent the run back to media once
+
 END_STATUSES = frozenset({"failed", "stopped", "dry_run", "published"})
 
 
