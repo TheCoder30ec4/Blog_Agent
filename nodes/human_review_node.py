@@ -20,7 +20,7 @@ from agents.tools.whatsapp_tool import parse_reply
 from agents.utils.settings import get_settings
 from contracts import BlogState, ReviewDecision
 
-from ._common import fail, say, sid, website
+from ._common import engagement_line, fail, say, sid, website
 
 _SITE_ERRORS = (RuntimeError, ValueError, ToolNotAllowed, httpx.HTTPError)
 _APPROVED = re.compile(r"approved draft v(\d+)")
@@ -52,12 +52,13 @@ def review_save_node(state: BlogState, config) -> dict:
 def review_prepare_node(state: BlogState, config) -> dict:
     d, seo = state["draft"], state["seo"]
     preview = create_preview(d, seo, state.get("media", []), sid(state), token=get_settings().github_token or None)
-    crit = state.get("critique")
+    crit, eng = state.get("critique"), state.get("engagement")
     say(
         config,
         f"📝 Draft v{d.version} ready for review: {d.title}\n{preview}\n"
         f"SEO {seo.score}/100 | Critic {f'{crit.score}/10' if crit else 'n/a'}\n"
-        f"Reply to Draft v{d.version}: approve / changes: <what to change> / stop",
+        + (f"{engagement_line(eng)}\n" if eng else "")
+        + f"Reply to Draft v{d.version}: approve / changes: <what to change> / stop",
     )
     return {"preview_url": preview, "status": "awaiting_review"}
 

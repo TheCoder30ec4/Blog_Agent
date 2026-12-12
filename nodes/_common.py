@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 LLM_DOWN_MSG = "LLM unavailable on qwen3.5:4b and gemma4:e2b: consider an alternative model"
 MAX_CRITIC_ROUNDS = 3
 MAX_REFLECTION_ROUNDS = 3
+MAX_READ_MINUTES = 3
 
 
 class FlowState(BlogState, total=False):
@@ -27,8 +28,13 @@ class FlowState(BlogState, total=False):
 
     redo_media: bool  # rebuild media of a published post; publish = update in place
     media_retried: bool  # seo sent the run back to media once
+    engagement: Any  # EngagementReport from the last reflect round
 
 END_STATUSES = frozenset({"failed", "stopped", "dry_run", "published"})
+
+
+def engagement_line(e) -> str:
+    return f"Engagement {e.overall}/10, {e.reading_minutes:.1f} min read, {len(e.ai_tells)} AI-isms"
 
 
 def cfg(config) -> dict[str, Any]:

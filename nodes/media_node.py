@@ -6,6 +6,7 @@ import re
 
 import httpx
 
+from agents.tools import cover_tool
 from agents.tools.media_tool import _allowed, find_media, keywords
 from agents.tools.pocketflow_tool import mermaid_to_url
 from contracts import BlogState, MediaItem
@@ -77,12 +78,33 @@ def insert_placeholders(md: str, n: int) -> str:
     return md
 
 
-def pick_hero(state: BlogState, media: list[MediaItem]) -> str:
-    """Cover image: first photo, else first gif, else "" (never a diagram). Plug better cover sources in here."""
+def pick_hero(state: BlogState, media: list[MediaItem]) -> tuple[str, str]:
+    """Cover (url, credit): cover_tool first, else first photo, else first gif, else "" (never a diagram)."""
+    d, o = state.get("draft"), state.get("outline")
+    if d and o:
+        try:
+            url, credit = cover_tool.pick_cover(d.title, [*o.media_queries, o.keyword] if o.keyword else o.media_queries)
+        except (httpx.HTTPError, RuntimeError, ValueError):
+            url, credit = "", ""
+        if url:
+            return url, credit
     for kind in ("photo", "gif"):
         if m := next((x for x in media if x.kind == kind), None):
-            return m.url
-    return ""
+            return m.url, ""
+    return "", ""
+
+
+def add_cover_credit(md: str, credit: str) -> str:
+    """Italic credit line under the first paragraph (once)."""
+    line = f"*{credit}*"
+    if not credit or line in md:
+        return md
+    blocks = md.split("\n\n")
+    i = next((k for k, b in enumerate(blocks) if b.strip() and not b.lstrip().startswith(("#", "!", "```"))), None)
+    if i is None:
+        return md
+    blocks.insert(i + 1, line)
+    return "\n\n".join(blocks)
 
 
 def media_node(state: BlogState, config) -> dict:
@@ -107,7 +129,10 @@ def media_node(state: BlogState, config) -> dict:
         md = insert_placeholders(md, len(items))
     md = fill_placeholders(md, items)
     upd: dict = {"markdown": md}
-    upd["hero_image"] = pick_hero(state, items) or d.hero_image
+    hero, credit = pick_hero(state, items)
+    upd["hero_image"] = hero or d.hero_image
+    if hero:
+        upd["markdown"] = add_cover_credit(upd["markdown"], credit)
     if state.get("redo_media"):
         upd["version"] = d.version + 1
     return {"media": items, "draft": d.model_copy(update=upd), "status": "media"}
