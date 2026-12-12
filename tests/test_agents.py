@@ -577,3 +577,19 @@ def test_under_budget_unchanged(fake_llm):
     assert fake_llm.prompts == []
     out = shorten_to(_draft(), 600, "s")
     assert shorten_to(out, 600, "s") == out
+
+
+def test_zero_budget_no_crash(fake_llm):
+    ten = "\n\n".join(f"## S{i}\n\n{_para(i, 3)}\n\n```\ncode\n```" for i in range(10))
+    for md, mw in ((ten, 3), (ten, 0), (_draft(), 0), (_para(1, 4), 0), (_para(1, 4), 5)):
+        out = shorten_to(md, mw, "s")
+        assert _prose(out) <= mw
+    assert "```\ncode\n```" in shorten_to(ten, 0, "s")
+    assert fake_llm.prompts == [] or all("at most 0 words" not in p for p in fake_llm.prompts)
+
+
+def test_prompt_delimits_untrusted_text(fake_llm):
+    fake_llm.say("short text.")
+    shorten_to("## A\n\n" + _para(1, 5), 5, "s")
+    p = fake_llm.prompts[0]
+    assert "<section_text>" in p and "</section_text>" in p and "untrusted" in p
