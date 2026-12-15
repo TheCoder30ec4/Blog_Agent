@@ -72,3 +72,88 @@ def test_tracked_registers_run_and_failure(tmp_path, monkeypatch):
         raise RuntimeError("boom")
     assert main.get_store().run("t2")["status"] == "failed"
     assert os.environ["BLOG_AGENT_RUNS_DIR"]
+
+
+def test_every_message_gets_an_answer():
+    ch = SimpleNamespace(sent=[], send_text=lambda t: ch.sent.append(t))
+    for text, action in [("hi", "unknown"), ("approve", "approve"), ("status", "status")]:
+        main.handle_message(text, action, None, None, ch)
+    assert len(ch.sent) == 3 and "Nothing is waiting" in ch.sent[1]
+
+
+class _Hub:
+    def __init__(self):
+        self.sent = []
+
+    def send_text(self, t):
+        self.sent.append(t)
+
+
+def test_waiting_runs_found_announced_and_resumed_by_reply(tmp_path, monkeypatch):
+    s = Store(tmp_path / "a.sqlite")
+    monkeypatch.setattr(main, "find_waiting", lambda g, st: [
+        {"run_id": "r-new", "title": "New one", "version": 15, "preview": "https://p.example/x"},
+        {"run_id": "r-old", "title": "Old one", "version": 2, "preview": ""}])
+    hub = _Hub()
+    w = main._announce(None, s, hub)
+    assert w.current == "r-new" and "run r-new" in hub.sent[0] and "https://p.example/x" in hub.sent[0]
+    assert s.run("r-old")["stage"] == "review" and "resume <run>" in hub.sent[-1]
+    got = []
+    monkeypatch.setattr(main, "_resume_review", lambda rid, text, args, graph, ch, waiting: got.append((rid, text)) or waiting.items.pop(rid))
+    main.handle_message("approve", "approve", None, None, hub, w)
+    main.handle_message("resume r-old changes: shorter", "unknown", None, None, hub, w)
+    main.handle_message("resume r-gone approve", "unknown", None, None, hub, w)
+    assert got == [("r-new", "approve"), ("r-old", "changes: shorter")] and "Usage: resume" in hub.sent[-1]
+    s.close()
+
+
+def test_serve_sends_each_reply_to_its_run(tmp_path, monkeypatch):
+    """Through the real hub and serve loop: a button goes to its own run, a plain 'changes:' to the newest."""
+    s = Store(tmp_path / "a.sqlite")
+    s.save_post("r-old", "blog", version=2, text="t", status="awaiting_review")
+    got = []
+    monkeypatch.setattr(main, "_resume_review", lambda rid, text, *a: got.append((rid, text)) or a[-1].items.pop(rid))
+    monkeypatch.setattr(main, "find_waiting", lambda g, st: [
+        {"run_id": r, "title": r, "version": 2, "preview": ""} for r in ("r-new", "r-old")])
+    monkeypatch.setattr(main, "acquire_lock", lambda: None)
+    monkeypatch.setattr(main, "get_store", lambda: s)
+    monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(whatsapp_owner_number=""))
+    monkeypatch.setattr(main, "build_graph", lambda *_: None)
+    monkeypatch.setattr(main, "sqlite_saver", lambda: None)
+
+    def dash(hub, *_):
+        hub.submit("approve", run_id="r-old", version=2)
+        hub.submit("changes: the pictures are wrong")
+        real, n = hub.wait_for_reply, iter(range(2))
+
+        def wait(t):
+            if next(n, None) is None:
+                raise KeyboardInterrupt
+            return real(0)
+        hub.wait_for_reply = wait
+    monkeypatch.setattr(main, "start_dashboard", dash)
+    with pytest.raises(KeyboardInterrupt):
+        main.cmd_serve(None)
+    assert got == [("r-old", "approve"), ("r-new", "changes: the pictures are wrong")]
+
+
+def test_plain_approve_never_hits_unannounced_run():
+    w = main.Waiting([])
+    ch = _Hub()
+    main.handle_message("approve", "approve", None, None, ch, w)
+    assert "Nothing is waiting" in ch.sent[0]
+
+
+def test_find_waiting_reads_checkpoint_threads(tmp_path, monkeypatch):
+    import sqlite3
+    con = sqlite3.connect(":memory:")
+    con.execute("create table checkpoints(thread_id, checkpoint_id)")
+    con.executemany("insert into checkpoints values(?,?)", [("old-run", "1"), ("t-b", "2")])
+    graph = SimpleNamespace(checkpointer=SimpleNamespace(conn=con), get_state=lambda cfg: SimpleNamespace(
+        values={"draft": SimpleNamespace(title="Legacy")},
+        tasks=[SimpleNamespace(interrupts=[SimpleNamespace(value={"kind": "review", "draft_version": 15, "preview_url": "http://x"})])
+               if cfg["configurable"]["thread_id"] == "old-run" else SimpleNamespace(interrupts=[])]))
+    s = Store(tmp_path / "b.sqlite")
+    (w,) = main.find_waiting(graph, s)
+    assert (w["run_id"], w["version"], w["title"], w["preview"]) == ("old-run", 15, "Legacy", "")
+    s.close()

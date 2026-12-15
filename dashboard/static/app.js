@@ -4,7 +4,7 @@
   const view = document.getElementById("view");
   const live = document.getElementById("live");
   const S = { msgs: [], evs: [], m: 0, e: 0, es: null, tab: "", q: new URLSearchParams(), flash: "" };
-  const TABS = ["chat", "runs", "posts", "logs", "browser", "health"];
+  const TABS = ["overview", "chat", "runs", "posts", "logs", "browser", "health"];
 
   function h(tag, attrs, ...kids) {
     const n = document.createElement(tag);
@@ -25,7 +25,11 @@
     return j;
   };
   const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-  const when = (ts) => (ts || "").replace("T", " ").slice(0, 19);
+  // stored times are UTC; show them in the browser's own time zone
+  const when = (ts) => {
+    const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(ts || "") ? ts : (ts || "") + "Z");
+    return isNaN(d) ? (ts || "") : d.toLocaleString([], { dateStyle: "short", timeStyle: "medium" });
+  };
   const safeUrl = (u, https) => (https ? /^https:\/\//i : /^https?:\/\//i).test(u || "") ? u : "";
   const empty = (msg) => h("p", { class: "empty" }, msg);
   const fail = (e) => h("p", { class: "error", role: "alert" }, "Could not load: " + e.message);
@@ -33,7 +37,7 @@
   // ---- chat
   function msgNode(m) {
     return h("li", { class: "msg " + (m.direction === "in" ? "mine" : "bot"), "data-id": m.id },
-      h("div", { class: "meta" }, (m.direction === "in" ? "You" : "Agent") + " via " + m.via, " at " + when(m.ts),
+      h("div", { class: "meta" }, (m.direction === "in" ? "You" : document.querySelector(".brand").textContent) + (m.via === "agent" ? "" : " via " + m.via), " at " + when(m.ts),
         m.delivered ? "" : " (not delivered to WhatsApp)", m.run_id ? " run " + m.run_id : ""),
       h("div", { class: "text" }, m.text), m.document ? h("div", { class: "meta" }, "file: " + m.document) : null);
   }
@@ -59,6 +63,54 @@
       list.append(msgNode(m));
       if (stick) list.scrollTop = list.scrollHeight;
     }
+  }
+
+  // ---- overview
+  const fmt = (n) => Number(n || 0).toLocaleString();
+  const NET = { blog: "Blog", devto: "Dev.to", linkedin: "LinkedIn", x: "X" };
+  function stat(label, value, sub, href) {
+    const v = href ? h("a", { href }, value) : value;
+    return h("div", { class: "stat" }, h("dt", {}, label), h("dd", {}, v, sub ? h("small", {}, " " + sub) : null));
+  }
+  const tok = (b) => `${fmt(b.input)} in, ${fmt(b.output)} out`;
+  const sized = (el, pct) => { el.style.width = pct + "%"; return el; }; // CSSOM, not a style attribute: the CSP forbids those
+  function bars(rows, label) {
+    const max = Math.max(1, ...rows.map(([, b]) => b.input + b.output));
+    return h("ul", { class: "bars", "aria-label": label }, rows.map(([k, b]) => h("li", {},
+      h("span", { class: "bk" }, k), h("span", { class: "bar-track", "aria-hidden": "true" },
+        sized(h("span", { class: "bar-in" }), (100 * b.input) / max), sized(h("span", { class: "bar-out" }), (100 * b.output) / max)),
+      h("span", { class: "bv" }, tok(b) + (b.failed ? `, ${b.failed} failed` : "")))));
+  }
+  async function overview() {
+    const d = await api("/api/overview"), t = d.tokens;
+    const pub = Object.entries(NET).map(([k, n]) => `${n} ${d.published[k] || 0}`).join(", ");
+    const nums = h("dl", { class: "stats" },
+      stat("Tokens today", tok(t.today), t.today.calls + " calls"), stat("Last 7 days", tok(t.week), t.week.calls + " calls"),
+      stat("All time", tok(t.all), t.all.calls + " calls, " + t.all.failed + " failed"),
+      stat("Published", pub), stat("Runs in progress", String(d.running), "", "#runs"),
+      stat("Waiting for review", String(d.awaiting.length), d.awaiting.map((a) => a.network).join(", "), "#posts"),
+      stat("Browser agent cost", "$" + d.browser_cost_usd.toFixed(2), "", "#browser"));
+    const filter = h("select", { "aria-label": "Filter links by network" }, [h("option", { value: "" }, "All networks"), ...Object.entries(NET).map(([k, n]) => h("option", { value: k }, n))]);
+    const list = h("ul", { class: "links-list" });
+    const draw = () => {
+      const rows = d.links.filter((l) => !filter.value || l.network === filter.value);
+      list.replaceChildren(...(rows.length ? rows.map((l) => {
+        const u = safeUrl(l.url);
+        return h("li", {}, h("span", { class: "net" }, NET[l.network] || l.network), " ", u ? h("a", { href: u, target: "_blank", rel: "noopener noreferrer" }, l.title) : l.title,
+          " ", h("small", {}, l.date + (l.confirmed ? "" : ", not confirmed: check your profile")));
+      }) : [h("li", {}, "No published links yet.")]));
+    };
+    filter.addEventListener("change", draw); draw();
+    const runsT = h("div", { class: "scroll" }, h("table", {}, h("caption", { class: "sr" }, "Recent runs"),
+      h("thead", {}, h("tr", {}, ["Run", "Status", "Stage", "Updated"].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, d.runs.map((r) => h("tr", {}, h("td", {}, h("a", { href: "#runs?run=" + encodeURIComponent(r.run_id) }, r.title || r.run_id)),
+        h("td", {}, r.status), h("td", {}, r.stage), h("td", {}, when(r.updated)))))));
+    view.replaceChildren(nums,
+      h("section", { "aria-label": "Tokens" }, h("h2", {}, "Tokens by day, last 14 days"), bars(t.days.map(([k, b]) => [k.slice(5), b]), "Tokens by day"),
+        h("h2", {}, "By model"), bars(t.models, "Tokens by model"), h("h2", {}, "By run"), bars(t.runs, "Tokens by run"),
+        h("p", { class: "meta" }, "Light bar is input, dark bar is output. Counts come from the model logs; failed calls have no usage.")),
+      h("section", { "aria-label": "Links" }, h("h2", {}, "Published links"), h("label", {}, "Network ", filter), list),
+      h("section", { "aria-label": "Runs" }, h("h2", {}, "Runs"), runsT));
   }
 
   // ---- runs
@@ -194,10 +246,10 @@
   }
 
   // ---- shell
-  const VIEWS = { chat, runs, posts, logs, browser, health };
+  const VIEWS = { overview, chat, runs, posts, logs, browser, health };
   async function show() {
-    const [path, qs] = (location.hash.slice(1) || "chat").split("?");
-    S.tab = TABS.includes(path) ? path : "chat"; S.q = new URLSearchParams(qs || "");
+    const [path, qs] = (location.hash.slice(1) || "overview").split("?");
+    S.tab = TABS.includes(path) ? path : "overview"; S.q = new URLSearchParams(qs || "");
     document.querySelectorAll("nav a").forEach((a) => (a.dataset.tab === S.tab ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current")));
     document.title = S.tab[0].toUpperCase() + S.tab.slice(1) + " - " + document.querySelector(".brand").textContent;
     view.setAttribute("aria-busy", "true");
@@ -212,7 +264,7 @@
     S.es.addEventListener("event", (ev) => { const e = JSON.parse(ev.data); S.e = Math.max(S.e, e.id); addEvent(e); });
     S.es.addEventListener("refresh", (ev) => {
       const k = JSON.parse(ev.data), t = S.tab;
-      if ((t === "runs" && k.includes("runs")) || (t === "posts" && k.includes("posts")) || (t === "browser" && k.includes("browser")) || (t === "health" && k.includes("health"))) {
+      if ((t === "overview" && (k.includes("runs") || k.includes("posts") || k.includes("browser"))) || (t === "runs" && k.includes("runs")) || (t === "posts" && k.includes("posts")) || (t === "browser" && k.includes("browser")) || (t === "health" && k.includes("health"))) {
         if (!view.contains(document.activeElement) || document.activeElement === view) VIEWS[t]().catch(() => {});
       }
     });

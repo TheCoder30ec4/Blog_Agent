@@ -17,6 +17,8 @@
   --bad: #b3261e;
   --ok: #1b6e3c;
   --focus: #1f5fd1;
+  --bar-in: #9db8ea;
+  --bar-out: #1f5fd1;
   --r: 6px;
   --s1: 0.25rem;
   --s2: 0.5rem;
@@ -44,6 +46,8 @@
     --bad: #ff8a80;
     --ok: #6fd39a;
     --focus: #8fb4ff;
+    --bar-in: #3b5a93;
+    --bar-out: #6ea0ff;
   }
 }
 html, body { overflow-x: clip; }
@@ -129,5 +133,23 @@ th { font-weight: 600; color: var(--ink-2); font-size: var(--t-sm); }
 .qr { width: min(100%, 18rem); height: auto; display: block; }
 .qr-bg { fill: var(--qr-bg); }
 .qr-fg { fill: var(--qr-fg); }
+
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--s3); margin: 0 0 var(--s4); }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s3); min-width: 0; }
+.stat dt { color: var(--ink-2); font-size: var(--t-sm); }
+.stat dd { margin: var(--s1) 0 0; font-size: var(--t-lg); overflow-wrap: anywhere; }
+.stat small { color: var(--ink-2); font-size: var(--t-sm); }
+.bars { list-style: none; margin: 0 0 var(--s4); padding: 0; display: grid; gap: var(--s2); }
+.bars li { display: grid; grid-template-columns: minmax(0, 7rem) minmax(0, 1fr); gap: var(--s1) var(--s3); align-items: center; }
+.bars .bk { overflow-wrap: anywhere; font-size: var(--t-sm); }
+.bars .bv { grid-column: 1 / -1; font-size: var(--t-sm); color: var(--ink-2); }
+.bar-track { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bar-in, .bar-out { display: block; height: 0.5rem; min-width: 1px; border-radius: 2px; }
+.bar-in { background: var(--bar-in); }
+.bar-out { background: var(--bar-out); }
+.links-list { list-style: none; margin: var(--s2) 0 var(--s4); padding: 0; display: grid; gap: var(--s2); }
+.links-list li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: var(--s2) var(--s3); overflow-wrap: anywhere; }
+.links-list .net { font-weight: 600; }
+.links-list small { color: var(--ink-2); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
