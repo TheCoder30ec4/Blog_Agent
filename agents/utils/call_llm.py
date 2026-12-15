@@ -48,6 +48,7 @@ ALLOWED_MODELS = {
 # tool_use_failed / json_validate_failed: Groq rejected the model's own malformed output (400).
 FALLBACK_CODES = frozenset({"model_not_allowed", "tool_use_failed", "json_validate_failed"})
 MAX_RETRY_AFTER_S = 60.0
+GROQ_MAX_TOKENS = 12288  # reasoning + answer; Groq's default can be used up by reasoning alone
 MAX_TRIES = 3
 BACKOFF_S = 1.0
 _sleep = time.sleep  # patched in tests
@@ -82,9 +83,14 @@ def _headers(session_id: str | None) -> dict[str, str]:
     }
 
 
-def _chat(model: str, session_id: str | None, http_client: httpx.Client | None = None) -> ChatOpenAI:
+def _chat(model: str, session_id: str | None, http_client: httpx.Client | None = None,
+          effort: str | None = None) -> ChatOpenAI:
     s = get_settings()
     kw: dict[str, Any] = {}
+    if _is_groq():
+        kw["max_tokens"] = GROQ_MAX_TOKENS
+        if effort:
+            kw["reasoning_effort"] = effort
     if http_client is not None:  # tests only (httpx.MockTransport); prod uses the SDK default
         kw["http_client"] = http_client
     return ChatOpenAI(
@@ -180,14 +186,22 @@ def _run(
     message_of: Callable[[Any], tuple[BaseMessage, dict | None]],
     http_client: httpx.Client | None = None,
 ) -> Any:
-    """Try each model in order. Returns the first result with non-empty output."""
+    """Try each model in order. Returns the first result with non-empty output.
+
+    Groq's reasoning models sometimes return nothing (all tokens spent on reasoning, or a malformed
+    tool call), so each gets a second try with low reasoning effort before the next model.
+    """
     last: Exception | None = None
-    for name in models:
+    efforts: list[str | None] = [None, "low"] if _is_groq() else [None]
+    down: set[str] = set()  # 5xx/429 already retried by _retry
+    for name, effort in [(m, eff) for m in models for eff in efforts]:
+        if name in down:
+            continue
         t0 = time.time()
-        rec: dict[str, Any] = {"model": name}
-        def attempt(name=name, t0=t0, rec=rec):
+        rec: dict[str, Any] = {"model": name, **({"effort": effort} if effort else {})}
+        def attempt(name=name, t0=t0, rec=rec, effort=effort):
             try:
-                return call(_chat(name, session_id, http_client))
+                return call(_chat(name, session_id, http_client, effort))
             except openai.APIStatusError as e:
                 _log(session_id, {**rec, "ok": False, "status": e.status_code, "code": _err_code(e),
                                   "request_id": e.request_id, "latency_s": round(time.time() - t0, 2)})
@@ -206,6 +220,8 @@ def _run(
         except openai.APIStatusError as e:
             if not _transient(e) and _err_code(e) not in FALLBACK_CODES:
                 raise  # fail fast: 400/401/403/...
+            if _transient(e):
+                down.add(name)
             last = e
         except Exception as e:  # noqa: BLE001 - timeouts, connection errors -> fallback
             _log(session_id, {**rec, "ok": False, "error": type(e).__name__})
