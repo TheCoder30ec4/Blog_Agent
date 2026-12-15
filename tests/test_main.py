@@ -203,3 +203,14 @@ def test_doubled_retry_runs_once(monkeypatch):
     monkeypatch.setattr(main, "_retry", lambda *a: n.append(a))
     main.handle_message("retry x anyway", "unknown", None, None, ch, main.Waiting([]))
     assert len(n) == 1 and not q and "ignored 1" in ch.sent[-1]
+
+
+def test_announce_sends_the_waiting_post_texts_again(tmp_path, monkeypatch):
+    """Audit B2: after a restart the owner must have been sent the exact text that an approve would post."""
+    s = Store(tmp_path / "a.sqlite")
+    s.save_post("r", "x", version=3, text="exact X text", status="awaiting_review")
+    s.save_post("r", "linkedin", version=1, text="already posted", status="posted")
+    monkeypatch.setattr(main, "find_waiting", lambda g, st: [{"run_id": "r", "title": "T", "version": 3, "preview": ""}])
+    hub = _Hub()
+    main._announce(None, s, hub)
+    assert any("exact X text" in t and "v3" in t for t in hub.sent) and not any("already posted" in t for t in hub.sent)

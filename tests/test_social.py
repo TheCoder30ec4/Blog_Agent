@@ -141,7 +141,7 @@ def test_done_but_not_on_profile_is_unconfirmed(net):
 def test_clear_failure_releases_claim_and_allows_retry(net):
     p = approved(net_="linkedin")
     s = get_store()
-    b = net(Browser(post=BrowserResult(status="unavailable", reason="not started"), verify=seen("other")))
+    b = net(Browser(post=BrowserResult(status="unavailable", reason="not started: busy"), verify=seen("other")))
     assert st.publish_social(p, approved_version=1, run_id="r1", store=s).status == "failed"
     assert s.publish_claim("r1", "linkedin") is None
     b.post, b.verify = BrowserResult(status="done"), seen(p.text, link="https://www.linkedin.com/feed/update/1")
@@ -563,3 +563,29 @@ def test_redo_media_of_a_package_run_updates_the_blog_and_posts_nothing(run):
     redo_media("t1", graph=run.graph, **run.inj)
     run.reply("approve")
     assert run.mcp.names.count("update_blog") == updates + 1 and len(run.pub.calls) == posts and "Updated:" in run.texts
+
+
+@pytest.mark.parametrize("bad", ["not_json", "no_task_id", "odd_status", "crash", "refused", "auth"])
+def test_unusable_start_reply_never_opens_a_second_post(net, monkeypatch, bad):
+    """Audit B1: the agent may have started the post although its reply is useless."""
+    import main
+    from agents.tools import browser_tool as bt
+
+    net(bt.run_task)
+    starts, sent = [], []
+
+    def call(tool, args):
+        if tool == "browser_task_run" and "intent/post" in args["url"]:
+            starts.append(1)
+            if bad == "crash":
+                raise KeyError("x")
+            if bad in ("not_json", "refused", "auth"):
+                raise bt.BrowserError({"not_json": "schema"}.get(bad, bad), "x")
+            return {"finished": False} if bad == "no_task_id" else {"finished": True, "status": "weird"}
+        return {"finished": True, "task_id": "v", "status": "done", "data": {"posts": [{"text": "older", "link": None}]}}
+
+    monkeypatch.setattr(bt, "_call", call)
+    p = approved("Hello there friends")
+    assert st.publish_social(p, approved_version=1, run_id="r1", store=get_store()).status == "unconfirmed"
+    main._retry("x", type("C", (), {"send_text": lambda self, t: sent.append(t)})())
+    assert len(starts) == 1 and "retry x anyway" in sent[-1]

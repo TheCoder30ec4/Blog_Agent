@@ -20,7 +20,6 @@ GOAL_MAX = browser_tool.GOAL_MAX
 URL_MAX = 7000
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _HOSTS = {"x": ("x.com", "www.x.com"), "linkedin": ("www.linkedin.com", "linkedin.com")}
-_UNSURE = re.compile(r"may have started|unknown|already|in progress|timed out|timeout", re.I)
 _URL = re.compile(r"https?://\S+")
 _NAMES = {"x": "X", "linkedin": "LinkedIn"}
 
@@ -133,7 +132,8 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
         return _finish(store, run_id, post, "unconfirmed", note="a post attempt was already started; check the profile")
     _save(store, run_id, post, "publishing")
     res = browser_tool.run_task(url, goal, allowed_hosts=_HOSTS[net], purpose="post", max_steps=25, run_id=run_id)
-    never_started = res.status in ("blocked", "unavailable") and not res.task_id and not _UNSURE.search(f"{res.reason} {res.error}")
+    # Only a known "nothing was sent" opens the way to a retry; any other reply may hide a post.
+    never_started = not res.task_id and res.reason.startswith(browser_tool.NOT_STARTED)
     chk = browser_tool.run_task(prof, verify_goal(net), allowed_hosts=_HOSTS[net], purpose="verify", max_steps=15,
                                 run_id=run_id)
     posts = _seen(chk) if chk.ok else None

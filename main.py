@@ -405,6 +405,9 @@ def _announce(graph, store, hub) -> Waiting:
         store.upsert_run(item["run_id"], title=item["title"], status="running", stage="review")
         hub.send_text(f"Waiting for you: \"{item['title']}\" draft v{item['version']}, run {item['run_id']}"
                       + (f", preview {item['preview']}" if item["preview"] else "") + ".")
+        for p in store.posts(run_id=item["run_id"], status="awaiting_review"):
+            if p["network"] in SOCIAL:  # the exact text again: it may never have arrived before the restart
+                hub.send_text(f"{p['network']} post v{p['version']} of run {item['run_id']}:\n\n{p['text']}")
     if w.items:
         extra = len(w.items) > 1
         hub.send_text(f"Reply approve / changes: ... / stop for {w.current}" + ("; for the others send 'resume <run> <reply>'." if extra else "."))

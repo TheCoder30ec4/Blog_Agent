@@ -65,6 +65,9 @@ class BrowserError(Exception):
         self.kind, self.reason = kind, reason
 
 
+NOT_STARTED = "not started: "  # only when nothing can have reached the agent as a task: posting relies on it
+
+
 def configured() -> bool:
     s = get_settings()
     return bool(s.browser_mcp_url and s.browser_mcp_api_key)
@@ -78,9 +81,9 @@ def _endpoint() -> tuple[str, dict[str, str]]:
     s = get_settings()
     p = urlparse(s.browser_mcp_url)
     if p.scheme != "https" and not (p.scheme == "http" and p.hostname in _LOOPBACK):
-        raise BrowserError("refused", "BROWSER_MCP_URL must be https (http only for loopback)")
+        raise BrowserError("config", "BROWSER_MCP_URL must be https (http only for loopback)")
     if not p.hostname or p.username or p.password:
-        raise BrowserError("refused", "BROWSER_MCP_URL is not a valid address")
+        raise BrowserError("config", "BROWSER_MCP_URL is not a valid address")
     headers = {"Authorization": f"Bearer {s.browser_mcp_api_key}"}
     if s.browser_cf_access_client_id and s.browser_cf_access_client_secret:
         headers["CF-Access-Client-Id"] = s.browser_cf_access_client_id
@@ -206,10 +209,10 @@ def _execute(url: str, goal: str, hosts: list[str], steps: int, timeout_s: float
                 _sleep(BUSY_WAIT_S)
                 continue
             if e.kind == "busy":
-                return _unavailable("browser agent stayed busy until the deadline", status="timeout")
+                return _unavailable(NOT_STARTED + "browser agent stayed busy until the deadline", status="timeout")
             if e.kind == "transport":  # never retried: the task may be running
                 return _unavailable("request failed; the task may have started, outcome unknown")
-            return _unavailable(e.reason)
+            return _unavailable((NOT_STARTED if e.kind == "config" else "") + e.reason)
     tid, errors = _s(out.get("task_id"), 64), 0
     while out.get("finished") is not True:
         if _now() >= deadline:
@@ -235,12 +238,12 @@ def run_task(url: str, goal: str, *, allowed_hosts=(), max_steps: int = 60, time
              purpose: str = "research", run_id: str = "") -> BrowserResult:
     """One browser task, polled to the end. Never raises; a post task is never restarted."""
     if not configured():
-        return _unavailable("browser agent not configured")
+        return _unavailable(NOT_STARTED + "browser agent not configured")
     p = urlparse(url)
     if p.scheme not in ("http", "https") or not p.hostname or p.username or p.password:
-        return _unavailable("start address must be a plain http(s) URL")
+        return _unavailable(NOT_STARTED + "start address must be a plain http(s) URL")
     if not 1 <= len(goal) <= GOAL_MAX:
-        return _unavailable(f"goal must be 1-{GOAL_MAX} characters")
+        return _unavailable(NOT_STARTED + f"goal must be 1-{GOAL_MAX} characters")
     store, row = None, 0
     with _lock:
         try:

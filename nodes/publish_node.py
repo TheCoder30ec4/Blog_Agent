@@ -69,7 +69,7 @@ def publish_package(state: BlogState, config) -> dict:
             say(config, f"📤 Posting to {LABEL[p.network]}…")
             results.append(publish_social(p, approved_version=ap.get(p.network), run_id=sid(state), store=store))
     for r in results:
-        what = {"posted": f"posted {r.url}".strip(), "unconfirmed": "NOT CONFIRMED, please look at your profile (I will not post again)",
+        what = {"posted": f"posted {r.url}".strip(), "unconfirmed": f"NOT CONFIRMED, please look at your profile. Only if it is not there: 'retry {r.network} anyway'",
                 "failed": f"not posted ({r.note})"}.get(r.status, r.status)
         lines.append(f"{LABEL[r.network]}: {what}")
     say(config, "🎉 Done.\n" + "\n".join(lines) + ("\nSay 'retry x' or 'retry linkedin' to try a failed one again." if any(r.status == "failed" for r in results) else ""))
