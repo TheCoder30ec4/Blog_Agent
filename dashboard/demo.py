@@ -34,7 +34,7 @@ def seed(store: Store) -> None:
     store.add_message("<img src=x onerror=alert(1)> stays text", direction="in", via="whatsapp")
     store.add_event("run started", run_id="blog-demo-1", stage="research")
     store.add_event("slow source", run_id="blog-demo-1", level="warn")
-    store.add_event("fetch failed api_key=abcdef123456", run_id="blog-demo-1", level="error")
+    store.add_event("fetch failed api_key=fake-sample-value", run_id="blog-demo-1", level="error")
     md = "# Async Rust\n\nIntro with a [link](https://example.com) and <script>alert(1)</script>.\n\n```\nlet x = 1 < 2;\n```\n"
     store.save_post("blog-demo-1", "blog", version=2, text=md, status="awaiting_review", title="Async Rust in practice")
     sim = SimReport(network="linkedin", status="done", score=72, passed=True, agents=10, rounds=3, likes=6, dislikes=1,
@@ -52,7 +52,7 @@ def main() -> None:
     settings = SimpleNamespace(dashboard_password=PASSWORD, app_name="MarketMe", dashboard_public_url="", dashboard_port=port,
                                dashboard_host="127.0.0.1", browser_mcp_url="", mirofish_url="", llm_provider="GATEWAY")
     start(hub, store, settings, host="127.0.0.1", port=port)
-    print(f"demo on http://127.0.0.1:{port}  password: {PASSWORD}  (Ctrl-C to stop)", flush=True)
+    print(f"demo on http://127.0.0.1:{port}  password: see PASSWORD in dashboard/demo.py  (Ctrl-C to stop)", flush=True)
     while True:
         time.sleep(3600)
 
