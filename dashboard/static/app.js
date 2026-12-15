@@ -25,7 +25,11 @@
     return j;
   };
   const post = (path, body) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-  const when = (ts) => (ts || "").replace("T", " ").slice(0, 19);
+  // stored times are UTC; show them in the browser's own time zone
+  const when = (ts) => {
+    const d = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(ts || "") ? ts : (ts || "") + "Z");
+    return isNaN(d) ? (ts || "") : d.toLocaleString([], { dateStyle: "short", timeStyle: "medium" });
+  };
   const safeUrl = (u, https) => (https ? /^https:\/\//i : /^https?:\/\//i).test(u || "") ? u : "";
   const empty = (msg) => h("p", { class: "empty" }, msg);
   const fail = (e) => h("p", { class: "error", role: "alert" }, "Could not load: " + e.message);
@@ -33,7 +37,7 @@
   // ---- chat
   function msgNode(m) {
     return h("li", { class: "msg " + (m.direction === "in" ? "mine" : "bot"), "data-id": m.id },
-      h("div", { class: "meta" }, (m.direction === "in" ? "You" : "Agent") + " via " + m.via, " at " + when(m.ts),
+      h("div", { class: "meta" }, (m.direction === "in" ? "You" : document.querySelector(".brand").textContent) + (m.via === "agent" ? "" : " via " + m.via), " at " + when(m.ts),
         m.delivered ? "" : " (not delivered to WhatsApp)", m.run_id ? " run " + m.run_id : ""),
       h("div", { class: "text" }, m.text), m.document ? h("div", { class: "meta" }, "file: " + m.document) : null);
   }

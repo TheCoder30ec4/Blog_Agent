@@ -72,3 +72,10 @@ def test_tracked_registers_run_and_failure(tmp_path, monkeypatch):
         raise RuntimeError("boom")
     assert main.get_store().run("t2")["status"] == "failed"
     assert os.environ["BLOG_AGENT_RUNS_DIR"]
+
+
+def test_every_message_gets_an_answer():
+    ch = SimpleNamespace(sent=[], send_text=lambda t: ch.sent.append(t))
+    for text, action in [("hi", "unknown"), ("approve", "approve"), ("status", "status")]:
+        main.handle_message(text, action, None, None, ch)
+    assert len(ch.sent) == 3 and "Nothing is waiting" in ch.sent[1]

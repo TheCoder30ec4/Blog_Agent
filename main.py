@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from agents.tools.channel_hub import ChannelHub
+from dashboard import assistant
 from agents.tools.whatsapp_tool import NullChannel, Reply, WhatsAppChannel, parse_reply
 from agents.utils.settings import REPO_ROOT, get_settings
 from agents.utils.store import get_store
@@ -264,8 +265,15 @@ def handle_message(text: str, action: str, args, graph, ch) -> None:
             _redo(rest, graph, ch)
         else:
             ch.send_text("Usage: redo-media <thread>")
-    elif action == "status" or word == "status":
-        ch.send_text("Idle. Send 'new <github url | link | topic>' to start.")
+    elif action == "status" or word == "status":  # serve loop is single-threaded: no run is active here
+        try:
+            snap = assistant.snapshot(get_store(), get_settings(), "n/a", runs_dir())
+            ch.send_text("Idle, no run in progress.\n" + assistant.plain(snap))
+        except Exception:  # noqa: BLE001  status must always answer
+            ch.send_text("Idle. Send 'new <github url | link | topic>' to start.")
+    else:  # every owner message gets an answer, also one that arrives with no run waiting for it
+        ch.send_text("Nothing is waiting for review. " + HELP if action in ("approve", "changes", "stop", "choose")
+                     else HELP)
 
 
 def _post_my_work(args, graph, ch) -> None:
@@ -336,11 +344,37 @@ def start_dashboard(hub, store, settings):
         return None
 
 
+def _resume_waiting(graph, store, hub, args) -> None:
+    """After a restart: listen again for the newest run paused at review, resend its review line, list the others."""
+    from workflow import _config, _pending_payload
+
+    waiting = []
+    for rid in dict.fromkeys(p["run_id"] for p in store.posts(status="awaiting_review")):
+        try:
+            snap = graph.get_state(_config(rid, {}))
+            pay = _pending_payload(graph, _config(rid, {}))
+        except Exception:  # noqa: BLE001  a broken checkpoint must not stop serve
+            continue
+        if pay and pay.get("kind") == "review":
+            waiting.append((rid, snap, pay))
+    if not waiting:
+        return
+    rid, snap, pay = waiting[0]
+    others = [r for r, _, _ in waiting[1:]]
+    hub.send_text(f"Back online. Draft v{pay.get('draft_version')} of run {rid} still waits for review: "
+                  "reply approve, changes: ... or stop." + (f" Also waiting (resume <run> <reply>): {', '.join(others)}." if others else ""))
+    pend = [i for t in snap.tasks for i in t.interrupts]
+    inj = _inj(hub)
+    with _tracked(graph, rid, (store.run(rid) or {}).get("title") or rid, hub):
+        drive(graph, rid, {**snap.values, "__interrupt__": pend}, **inj)
+
+
 def cmd_serve(args) -> None:
     lock = acquire_lock()  # noqa: F841  keep a reference
     settings, store = get_settings(), get_store()
     wa = WhatsAppChannel(settings.whatsapp_owner_number, session_path()) if settings.whatsapp_owner_number else None
     hub = ChannelHub(wa, store)
+    hub.assistant = lambda q, hist: assistant.answer(q, hist, store, settings, hub.whatsapp_state()["state"], runs_dir())
     logging.getLogger().addHandler(StoreHandler(store, lambda: hub.run_id))
     if wa:
         wa.start()
@@ -351,6 +385,7 @@ def cmd_serve(args) -> None:
     graph = build_graph(sqlite_saver())
     hub.send_text(HELP)
     try:
+        _resume_waiting(graph, store, hub, args)
         while True:
             r = hub.wait_for_reply(60)
             if r is None:
