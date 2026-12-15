@@ -107,6 +107,36 @@ def test_waiting_runs_found_announced_and_resumed_by_reply(tmp_path, monkeypatch
     s.close()
 
 
+def test_serve_sends_each_reply_to_its_run(tmp_path, monkeypatch):
+    """Through the real hub and serve loop: a button goes to its own run, a plain 'changes:' to the newest."""
+    s = Store(tmp_path / "a.sqlite")
+    s.save_post("r-old", "blog", version=2, text="t", status="awaiting_review")
+    got = []
+    monkeypatch.setattr(main, "_resume_review", lambda rid, text, *a: got.append((rid, text)) or a[-1].items.pop(rid))
+    monkeypatch.setattr(main, "find_waiting", lambda g, st: [
+        {"run_id": r, "title": r, "version": 2, "preview": ""} for r in ("r-new", "r-old")])
+    monkeypatch.setattr(main, "acquire_lock", lambda: None)
+    monkeypatch.setattr(main, "get_store", lambda: s)
+    monkeypatch.setattr(main, "get_settings", lambda: SimpleNamespace(whatsapp_owner_number=""))
+    monkeypatch.setattr(main, "build_graph", lambda *_: None)
+    monkeypatch.setattr(main, "sqlite_saver", lambda: None)
+
+    def dash(hub, *_):
+        hub.submit("approve", run_id="r-old", version=2)
+        hub.submit("changes: the pictures are wrong")
+        real, n = hub.wait_for_reply, iter(range(2))
+
+        def wait(t):
+            if next(n, None) is None:
+                raise KeyboardInterrupt
+            return real(0)
+        hub.wait_for_reply = wait
+    monkeypatch.setattr(main, "start_dashboard", dash)
+    with pytest.raises(KeyboardInterrupt):
+        main.cmd_serve(None)
+    assert got == [("r-old", "approve"), ("r-new", "changes: the pictures are wrong")]
+
+
 def test_plain_approve_never_hits_unannounced_run():
     w = main.Waiting([])
     ch = _Hub()

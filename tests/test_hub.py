@@ -80,8 +80,23 @@ def test_bot_text_coming_back_is_not_a_command(store):
     assert hub.wait_for_reply(0) is None
 
 
+def test_button_of_another_run_never_answers_the_current_one(store):
+    for r in ("a", "b"):
+        store.save_post(r, "blog", version=2, text="t", status="awaiting_review")
+    hub = ChannelHub(None, store)
+    hub.submit("approve", run_id="b", version=2)  # idle: the reply names its run
+    assert hub.wait_for_reply(0).text == "resume b approve"
+    hub.run_id = "a"
+    with pytest.raises(StaleVersion):  # run a is waiting: b's button is refused, nothing is queued
+        hub.submit("approve", run_id="b", version=2)
+    assert hub.wait_for_reply(0) is None and len(store.messages()) == 1
+    hub.submit("approve", run_id="a", version=2)
+    assert hub.wait_for_reply(0).action == "approve"
+
+
 def test_stale_version(store):
     hub = ChannelHub(None, store)
+    hub.run_id = "r"
     with pytest.raises(StaleVersion):
         hub.submit("approve", run_id="r", version=1)
     store.save_post("r", "blog", version=2, text="t", status="awaiting_review")
@@ -162,6 +177,7 @@ def test_question_never_reaches_review_queue_and_is_answered(store):
 def test_ask_prefix_dashboard_and_real_reply_not_swallowed(store):
     store.save_post("r", "blog", version=3, text="t", status="awaiting_review")
     h = _hub(store)
+    h.run_id = "r"
     h.submit("approve", run_id="r", version=3)
     h.submit("what is the health?")
     _settle(h)

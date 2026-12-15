@@ -153,8 +153,13 @@ class ChannelHub:
         live = {p["version"] for p in self.awaiting(run_id) if network in (None, p["network"])}
         if version is not None and int(version) not in live:
             raise StaleVersion(f"version {version} is not awaiting review")
+        target = text
+        if run_id and run_id != self.run_id:  # a button of another run must never answer the current one
+            if self.run_id:
+                raise StaleVersion(f"run {self.run_id} is in progress; finish or stop it first, then answer {run_id}")
+            target = f"resume {run_id} {text}"
         self.store.add_message(text, direction="in", via=via, run_id=run_id or self.run_id)
-        self._route(text)  # the reply is queued before the mirror goes out
+        self._route(target)  # the reply is queued before the mirror goes out
         self._enqueue(("text", MIRROR + text, 0))
 
     # -- routing ----------------------------------------------------------

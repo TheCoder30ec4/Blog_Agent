@@ -428,6 +428,8 @@ def _waiting_reply(text: str, word: str, rest: str, args, graph, ch, waiting: Wa
 
 
 def cmd_serve(args) -> None:
+    from workflow import _reply_text
+
     lock = acquire_lock()  # noqa: F841  keep a reference
     settings, store = get_settings(), get_store()
     wa = WhatsAppChannel(settings.whatsapp_owner_number, session_path()) if settings.whatsapp_owner_number else None
@@ -449,7 +451,7 @@ def cmd_serve(args) -> None:
             if r is None:
                 continue
             try:
-                handle_message(r.text, r.action, args, graph, hub, waiting)
+                handle_message(_reply_text(r), r.action, args, graph, hub, waiting)  # keeps the 'changes:' prefix
             except Exception as e:  # noqa: BLE001 — one failed run must not kill the server
                 logging.getLogger(__name__).error("run failed: %s: %s", type(e).__name__, e)
                 hub.send_text(f"❌ Run failed ({type(e).__name__}). Details are in the logs.")

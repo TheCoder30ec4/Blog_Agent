@@ -146,6 +146,7 @@ def test_works_with_whatsapp_none(tmp_path):
 
 
 def test_stale_approve_refused(env, c):
+    env.hub.run_id = "r1"  # the run in progress
     env.store.save_post("r1", "blog", version=3, text="t", status="awaiting_review")
     url = "/api/posts/r1/blog/approve"
     r = c.post(url, json={"version": 2}, headers=HOST)
