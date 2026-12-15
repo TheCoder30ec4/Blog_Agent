@@ -56,6 +56,17 @@ def _env(monkeypatch, tmp_path, request):
     get_settings.cache_clear()
 
 
+@pytest.fixture(autouse=True)
+def _store(_env, monkeypatch, tmp_path):
+    """Store lives under tmp_path; the singleton is reset so no test touches the real runs dir."""
+    from agents.utils.store import reset_store
+
+    monkeypatch.setenv("BLOG_AGENT_RUNS_DIR", str(tmp_path / "runs"))
+    reset_store()
+    yield
+    reset_store()
+
+
 class FakeChat(BaseChatModel):
     """Scripted chat model; records tools passed to bind_tools."""
 

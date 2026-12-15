@@ -14,13 +14,16 @@ dependencies = [
     "langchain-openai>=1.8.9",
     "langgraph-checkpoint-sqlite>=3.2.0",
     "markdown>=3.11.4",
+    "mcp>=1.30.0",
     "neonize>=0.12.4",
     "openai>=3.68.0",
     "pathspec>=1.1.1",
     "pocketflow>=0.0.3",
     "python-dotenv>=1.2.4",
     "pyyaml>=6.0.4",
+    "starlette>=1.10.0",
     "trafilatura>=2.4.0",
+    "uvicorn>=0.56.0",
 ]
 
 [dependency-groups]
