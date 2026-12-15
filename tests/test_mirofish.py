@@ -94,6 +94,8 @@ def test_full_lifecycle_and_store(fake):
     assert p.index("/api/graph/build") < p.index("/api/simulation/start") < p.index("/api/simulation/sim_1/run-status")
     create = next(k["json"] for m, pp, k in fake.calls if pp.endswith("/create"))
     assert create["enable_twitter"] and not create["enable_reddit"]
+    prep = next(k["json"] for m, pp, k in fake.calls if pp.endswith("/prepare"))
+    assert prep["use_llm_for_profiles"] is False
     assert [x["score"] for x in get_store().sims("r1")] == [r.score]
 
 
@@ -264,3 +266,42 @@ def test_unexpected_error_after_start_stops_sim(fake):
 def test_scrub_masks_any_absolute_path():
     out = mf._scrub("boom at /srv/app/handler.js and /etc/passwd, see http://h/x")
     assert "/srv" not in out and "/etc" not in out and out.count("<path>") == 2 and "http://h/x" in out
+
+
+def test_ontology_retried_then_ok(fake):
+    real = fake.request
+    n = {"c": 0}
+
+    def flaky(method, url, **kw):
+        if url.endswith("/api/graph/ontology/generate"):
+            n["c"] += 1
+            if n["c"] < 3:
+                return httpx.Response(500, json={"success": False, "error": "Failed to validate JSON"})
+        return real(method, url, **kw)
+
+    mf.httpx.request = flaky
+    assert sim().status == "done" and n["c"] == 3
+
+
+def test_ontology_gives_up_after_three_and_start_never_retried(fake):
+    fake.overrides[("POST", "/api/graph/ontology/generate")] = httpx.Response(500, json={"success": False, "error": "x"})
+    r = sim()
+    assert r.status == "failed" and fake.paths().count("/api/graph/ontology/generate") == 3
+
+
+def test_start_failure_not_retried(fake):
+    fake.overrides[("POST", "/api/simulation/start")] = httpx.Response(500, json={"success": False, "error": "x"})
+    r = sim()
+    assert r.status == "failed" and fake.paths().count("/api/simulation/start") == 1
+
+
+def test_nobody_acted_is_flagged(fake):
+    fake.actions = [{"action_type": "DO_NOTHING", "agent_id": 1}]
+    r = sim()
+    assert r.status == "done" and r.score == 0 and "nobody acted" in r.note
+
+
+def test_real_zero_not_flagged_and_audience_capped(fake):
+    fake.overrides[("POST", "/api/simulation/prepare")] = ok({"status": "ready", "expected_entities_count": 21})
+    r = sim()
+    assert r.note == "" and r.agents == 10

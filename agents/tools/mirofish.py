@@ -37,7 +37,7 @@ from agents.utils.store import get_store
 from contracts import Network, SimReport
 
 POST_CHARS = 300
-BACKGROUND_CHARS = 3000
+BACKGROUND_CHARS = 800  # the seed text drives graph-extraction calls: keep it short
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _now = time.monotonic  # patched in tests
 _sleep = time.sleep
@@ -323,9 +323,17 @@ def _run(post: str, background: str, platform: str, agents: int, rounds: int, de
     interval = 10.0
     left = lambda: max(1.0, deadline - _now())  # noqa: E731
     seed, req = _seed(post, background, platform, agents)
-    onto = _call("POST", "/api/graph/ontology/generate", timeout=min(600, left()),
-                 files=[("files", ("seed.md", seed.encode("utf-8"), "text/markdown"))],
-                 data={"simulation_requirement": req, "project_name": "audience-sim", "additional_context": ""})
+    for attempt in range(3):  # Groq sometimes returns invalid JSON here (HTTP 500); only this step is retried
+        try:
+            onto = _call("POST", "/api/graph/ontology/generate", timeout=min(600, left()),
+                         files=[("files", ("seed.md", seed.encode("utf-8"), "text/markdown"))],
+                         data={"simulation_requirement": req, "project_name": "audience-sim", "additional_context": ""})
+            break
+        except (Timeout, Unreachable):
+            raise
+        except MiroFishError:
+            if attempt == 2:
+                raise
     project = _id(onto.get("project_id"), "project_id")
     types = [t["name"] for t in (onto.get("ontology") or {}).get("entity_types", []) if isinstance(t, dict) and t.get("name")]
 
@@ -338,7 +346,8 @@ def _run(post: str, background: str, platform: str, agents: int, rounds: int, de
         "project_id": project, "graph_id": graph, "enable_twitter": platform == "twitter",
         "enable_reddit": platform == "reddit"}).get("simulation_id"), "simulation_id")
     started.append(sim)  # known from here; /stop is only sent once /start was attempted (see simulate)
-    body: dict = {"simulation_id": sim, "parallel_profile_count": 5}
+    # The seed already describes each person, so no model call per profile (cheaper; Groq also rejected most of them).
+    body: dict = {"simulation_id": sim, "parallel_profile_count": 5, "use_llm_for_profiles": False}
     if types:
         body["entity_types"] = types
     prep = _call("POST", "/api/simulation/prepare", json=body, timeout=120)
@@ -352,7 +361,7 @@ def _run(post: str, background: str, platform: str, agents: int, rounds: int, de
     n = prep.get("expected_entities_count") or info.get("entities_count") or info.get("profiles_count")
     if not n:
         n = len(_call("GET", f"/api/simulation/{sim}/profiles", params={"platform": platform}).get("profiles") or [])
-    audience = int(n or 0)
+    audience = min(int(n or 0), agents)  # only this many act (MIROFISH_MAX_AWAKE); the score divides by them
     if audience <= 0:
         raise MiroFishError("simulation has no agents")
 
@@ -417,10 +426,12 @@ def simulate(text: str, *, network: Network, background: str = "", run_id: str =
                 _stop_best_effort(started[0])
         else:
             sc = score(raw, audience, deadline - _now())
+            quiet = not (raw.likes or raw.dislikes or raw.reposts or raw.comments)
             report = SimReport(
                 network=network, status="done", score=sc, passed=sc >= s.mirofish_bar, agents=audience, rounds=rounds,
                 likes=raw.likes, dislikes=raw.dislikes, reposts=raw.reposts, comments=raw.comments, engaged=raw.engaged,
-                reactions=[c for r in raw.reactions[:5] if (c := _clean(r))])
+                reactions=[c for r in raw.reactions[:5] if (c := _clean(r))],
+                note="nobody acted: no likes, dislikes, reposts or comments (simulation problem, not a real 0)" if quiet else "")
         finally:
             _DEADLINE.reset(token)
     except Exception as e:  # noqa: BLE001  settings errors etc.
