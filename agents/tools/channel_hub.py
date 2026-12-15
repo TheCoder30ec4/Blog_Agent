@@ -99,13 +99,16 @@ class ChannelHub:
     def awaiting(self, run_id: str = "") -> list[dict]:
         return self.store.posts(run_id=run_id or None, status=AWAITING)
 
-    def submit(self, text: str, *, via: str = "dashboard", run_id: str = "", version: int | None = None) -> None:
+    def submit(self, text: str, *, via: str = "dashboard", run_id: str = "", version: int | None = None,
+               network: str | None = None) -> None:
+        """network: compare `version` with that network's post only (else with any post awaiting review)."""
         text = (text or "").strip()
         if not text:
             raise ValueError("empty message")
         if len(text) > MAX_TEXT:
             raise ValueError("message too long")
-        if version is not None and int(version) not in {p["version"] for p in self.awaiting(run_id)}:
+        live = {p["version"] for p in self.awaiting(run_id) if network in (None, p["network"])}
+        if version is not None and int(version) not in live:
             raise StaleVersion(f"version {version} is not awaiting review")
         self.store.add_message(text, direction="in", via=via, run_id=run_id or self.run_id)
         self._to_whatsapp(MIRROR + text)
