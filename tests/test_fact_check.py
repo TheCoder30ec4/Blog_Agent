@@ -61,7 +61,8 @@ def test_commands_need_a_source():
 
 def test_imports_need_a_source():
     assert kinds("```ts\nimport { Agent } from './agent'\n```") == []
-    assert kinds("```json\n{\"a\": 1}\n```") == []
+    assert [k for k, _ in kinds('```json\n{"action": "click", "selector": "#login"}\n```')] == ["code"]
+    assert kinds("```text\nany output\n```") == []
     assert [k for k, _ in kinds("```python\nfrom tool_sdk import Agent\n```")] == ["code"]
 
 
@@ -196,3 +197,68 @@ def test_am_is_not_the_end_of_a_sentence():
 def test_blocks_round_trip():
     md = "## A\n\ntext\n\n```py\na\n\nb\n```\n\n- x\n- y"
     assert "\n\n".join(fc.split_blocks(md)) == md
+
+
+@pytest.mark.parametrize(("claim", "quote", "ok"), [
+    ("'8 seconds' is", "const TIMEOUT_MS = 8_000", True),
+    ("'8 s' is", "timeout: 8000 ms", True),
+    ("'2 gb' is", "limit 2000 MB", True),
+    ("'1200 files' is", "handles 1,200 files", True),
+    ("'99 ms' is", "Took 5 seconds", False),
+    ("'8 s' is", "8 files", False),
+    ("'40 files' is", "port 4000", False),
+])
+def test_evidence_must_hold_the_same_value(claim, quote, ok):
+    assert fc._same_value(claim, quote) is ok
+
+
+def test_wrong_number_is_not_cleared_by_a_real_quote(llm):
+    llm.checks = [fc._Check(evidence=[fc._Evidence(number=1, source_quote="The timeout is 8000 ms")])]
+    assert len(fc.find_issues(draft("It took 99 ms."), SRC, None)) == 1
+
+
+def test_writer_gets_one_try_before_anything_is_cut(llm):
+    llm.rewrites = ["REMOVE"] * fc.FIX_ROUNDS
+    calls = []
+
+    def revise(d, notes, only):
+        calls.append((notes, only("## B\n\nIt took 0.9 s."), only("## A\n\nHi.")))
+        return d.model_copy(update={"markdown": d.markdown.replace("It took 0.9 s.", "It is quick.")})
+
+    new, r = fc.check_and_fix(draft("## A\n\nHi.\n\n## B\n\nIt took 0.9 s."), SRC, revise=revise)
+    assert new.markdown.endswith("It is quick.") and r.removed == 0 and len(r.found) == 1
+    assert len(calls) == 1 and "0.9 s" in calls[0][0][0] and calls[0][1:] == (True, False)
+
+
+def test_never_returns_an_empty_post(llm):
+    llm.rewrites = ["It took 0.9 s."] * fc.FIX_ROUNDS
+    new, r = fc.check_and_fix(draft("It took 0.9 s."), SRC)
+    assert new.markdown and r.unresolved
+
+
+def test_recheck_reverts_only_the_bad_part(llm):
+    old = draft("## A\n\nHello.")
+    new = old.model_copy(update={"title": "Tool in 0.9 s", "meta_description": "A tidy summary"})
+    out = fc.recheck(old, new, SRC)
+    assert (out.title, out.meta_description) == ("Tool", "A tidy summary")
+    llm.checks = [LLMUnavailable("down")]
+    assert fc.recheck(old, new, SRC).title == "Tool"
+
+
+def test_review_message_lists_the_main_fixes():
+    r = FactReport(checked=True, found=[f"why {i}: ```ts x```" for i in range(7)])
+    line = fact_line(r, details=True)
+    assert "why 0" in line and "why 5" not in line and "and 2 more" in line and "```" not in line
+    assert "why 0" not in fact_line(r)
+
+
+def test_section_left_with_only_a_picture_is_dropped(llm):
+    llm.rewrites = ["REMOVE"]
+    md = "Hi.\n\n## Speed\n\nIt took 0.9 s.\n\n![x]({{media:0}})\n\n## End\n\nBye."
+    assert fc.check_and_fix(draft(md), SRC)[0].markdown == "Hi.\n\n## End\n\nBye."
+
+
+def test_model_talking_about_the_sources_never_lands_in_the_post(llm):
+    llm.rewrites = ["It is fast, but the sources don't mention how fast."] * fc.FIX_ROUNDS
+    out = fc.check_and_fix(draft("Hi.\n\nIt took 0.9 s."), SRC)[0].markdown
+    assert out == "Hi."

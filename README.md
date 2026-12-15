@@ -31,7 +31,7 @@ flowchart TD
     L --> Z
 ```
 
-The agents use personas (researcher, writer, critic). After the critic, the critic re-reads its own critique against the draft and the sources (`reflect`) and picks where to loop back: more research, a new plan, a rewrite, or accept. At most 3 reflection rounds; then the run moves on.
+The agents use personas (researcher, writer, critic). After the critic, the critic re-reads its own critique against the draft and the sources (`reflect`) and picks where to loop back: more research, a new plan, a rewrite, or accept. At most 3 reflection rounds; then the run goes on with the best-scoring draft, not always the last one. The writer gets each problem together with the critic's suggested fix and edits the sections it concerns; the rest stays word for word. Only a new plan, new research or your own `changes:` writes the post again.
 
 State is checkpointed in SQLite (`runs/checkpoints.sqlite`), so a run survives restarts and can be resumed by thread id. Any LLM outage (primary and fallback models both down) ends the run cleanly with a WhatsApp notice.
 
@@ -79,9 +79,10 @@ PocketFlow chapters are AI-written, so the writer also gets passages from the cl
 
 1. Plain code looks up every number with a unit, shell command and import in the sources. Code snippets must be copied from them.
 2. The model lists other unsupported claims, including personal stories that never happened. It can only clear a number with a quote that really is in the sources.
-3. Each unsupported claim is rewritten from the sources (2 rounds). What is still unsupported is cut.
+3. Each unsupported claim is rewritten from the sources (2 rounds). If some remain, the writer gets one try to edit the sections that hold them. What is still unsupported after that is cut.
+4. The SEO step may change the title, summary, headings or opening. Those are checked again, and an unsupported one goes back to the old text.
 
-The review message says how many claims were fixed, and names a title or heading you should verify yourself. Your own `changes:` feedback counts as a source, so "say I measured 0.9 s" is kept. If the LLM is down, the message says that the check could not finish. The check lowers the risk of invented facts; it does not remove it, so still read the draft.
+The review message lists the main fixes, and names a title or heading you should verify yourself. Your own `changes:` feedback counts as a source, so "say I measured 0.9 s" is kept. If the LLM is down, the message says that the check could not finish. The check lowers the risk of invented facts; it does not remove it, so still read the draft.
 
 ## Media and redo-media
 

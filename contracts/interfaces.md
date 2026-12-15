@@ -149,6 +149,9 @@ Note: blog images may only use hosts mermaid.ink, api.openverse.org, media*.giph
 # agents/fact_check.py
 build_sources(pf: PocketFlowResult | None, web: WebResearch | None, repo_dir: Path | None, owner_notes: list[str] | None = None) -> Sources
 Sources.excerpt(parts: list[str], budget: int) -> str   # best passages for each part
-check_and_fix(draft: Draft, src: Sources, *, session_id: str | None = None) -> tuple[Draft, FactReport]   # no LLMUnavailable: report.checked is False
+check_and_fix(draft: Draft, src: Sources, *, session_id: str | None = None, revise=None) -> tuple[Draft, FactReport]   # revise: the writer's one try before cutting
+recheck(before: Draft, after: Draft, src: Sources, *, session_id: str | None = None) -> Draft   # after SEO; reverts unsupported parts
 
-`run_planning` and `run_writing` also take `sources: Sources | None` (real repo files); `run_writing` takes `repo_url: str`. New state keys: `fact_check`, `owner_notes`.
+`run_planning` and `run_writing` also take `sources: Sources | None` (real repo files); `run_writing` takes `repo_url: str`. New state keys: `fact_check`, `best`, `owner_notes`.
+
+`revise(draft, notes: list[str], *, sources=None, only=None, session_id) -> Draft` in agents/writing_agent.py edits a draft section by section.

@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 
 from agents.critic_agent import run_seo_optimize
+from agents.fact_check import recheck
 from agents.tools.seo_tool import audit
 from agents.utils.settings import get_settings
 from contracts import BlogState, Draft, RepoCandidate, WebResearch
 
-from ._common import llm_guard, say, sid
+from ._common import fact_sources, llm_guard, say, sid
 
 _GH_SEARCH = re.compile(r"https://github\.com/search\?[^\s)\]>]*")
 
@@ -88,7 +89,10 @@ def seo_node(state: BlogState, config) -> dict:
         return {"media_retried": True, "media": None, "status": "seo_retry_media"}  # draft untouched: no footer yet
     if any(not c.passed for c in report.checks):
         failed = [c.name for c in report.checks if not c.passed]
-        draft = fin(run_seo_optimize(draft, report, outline, session_id=sid(state)))
+        better = run_seo_optimize(draft, report, outline, session_id=sid(state))
+        if better != draft and not state.get("redo_media"):  # new title, summary, headings or opening: check those too
+            better = recheck(draft, better, fact_sources(state, config), session_id=sid(state))
+        draft = fin(better)
         report = audit(draft, kw, site_base_url=base)
         report.fixes_applied = [f"optimised: {n}" for n in failed]
     say(config, f"📈 SEO score {report.score}/100")

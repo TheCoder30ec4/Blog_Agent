@@ -59,7 +59,7 @@ def review_prepare_node(state: BlogState, config) -> dict:
         f"📝 Draft v{d.version} ready for review: {d.title}\n{preview}\n"
         f"SEO {seo.score}/100 | Critic {f'{crit.score}/10' if crit else 'n/a'}\n"
         + (f"{engagement_line(eng)}\n" if eng else "")
-        + (f"{facts}\n" if (facts := fact_line(state.get("fact_check"))) and not state.get("redo_media") else "")
+        + (f"{facts}\n" if (facts := fact_line(state.get("fact_check"), details=True)) and not state.get("redo_media") else "")
         + f"Reply to Draft v{d.version}: approve / changes: <what to change> / stop",
     )
     return {"preview_url": preview, "status": "awaiting_review"}

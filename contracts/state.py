@@ -12,6 +12,7 @@ __all__ = [
     "Critique",
     "Draft",
     "EngagementReport",
+    "BestDraft",
     "FactIssue",
     "FactReport",
     "MediaItem",
@@ -197,6 +198,18 @@ class EngagementReport(BaseModel):
     engaging: bool = False  # overall >= 7 and reading_minutes <= 3 and len(ai_tells) <= 2
 
 
+class BestDraft(BaseModel):
+    """The best-scoring draft of this round, with the scores that belong to it."""
+
+    draft: Draft
+    critique: Critique
+    engagement: EngagementReport
+
+    @property
+    def points(self) -> tuple[int, int]:
+        return (self.critique.score + self.engagement.overall, self.critique.score)
+
+
 class FactIssue(BaseModel):
     quote: str  # exact words from the draft
     why: str = ""
@@ -243,5 +256,6 @@ class BlogState(TypedDict, total=False):
     web_research: WebResearch
     reflection: Reflection
     reflection_rounds: int
-    fact_check: FactReport
+    best: BestDraft | None
+    fact_check: FactReport | None
     owner_notes: list[str]  # review feedback: the owner's own words count as a source
