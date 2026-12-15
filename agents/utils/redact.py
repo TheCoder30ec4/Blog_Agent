@@ -31,7 +31,7 @@ def _env_secrets() -> list[str]:
     try:
         if (path := _env_file()) is not None:
             vals = {k.strip(): (v or "").strip() for k, v in dotenv_values(path).items() if k}
-    except Exception:  # unreadable .env: the process env and patterns still apply
+    except Exception:  # noqa: BLE001  unreadable .env: the process env and patterns still apply
         pass
     vals.update(os.environ)
     names = {f.metadata["env"] for f in fields(Settings) if f.metadata["secret"]}
@@ -45,7 +45,7 @@ def redact(text: str, settings: Settings | None = None) -> str:
         return text
     try:
         secrets = _secrets(settings or get_settings())
-    except Exception:
+    except Exception:  # noqa: BLE001  any settings failure
         secrets = _env_secrets()
     for v in secrets:
         text = text.replace(v, "***")
