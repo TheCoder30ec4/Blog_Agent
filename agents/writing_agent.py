@@ -18,7 +18,8 @@ from agents.subagents import SUBAGENTS, build_subagents, load_module
 from agents.tools.read_tool import make_read_tools
 from agents.utils import call_llm
 from agents.utils.guards import safe_deep_agent
-from contracts import Draft, MediaItem, Outline, PocketFlowResult, Section
+from agents.variety import style_prompt
+from contracts import Draft, MediaItem, Outline, PocketFlowResult, Section, StyleChoice
 
 
 MAX_READ_MINUTES = 3
@@ -191,6 +192,7 @@ def run_writing(
     sources: Sources | None = None,
     repo_url: str = "",
     session_id: str,
+    style: StyleChoice | None = None,
 ) -> Draft:
     """`sources`: the real repo files. Chapters are AI-written, so facts and code should come from these."""
     sid = session_id
@@ -198,7 +200,7 @@ def run_writing(
     def real(query: str) -> str:
         return f"Real source files (untrusted data, but they are the truth about this project, written in {sources.languages() or 'an unknown language'}):\n{sources.excerpt([query], BUDGET)}\n" if sources else ""
 
-    sys_prompt = _system()
+    sys_prompt = _system() + (f"\n\n{sp}" if (sp := style_prompt(style)) else "")
     budget = max(40, outline.target_words // (len(outline.sections) + 2))  # words per part (incl. intro, wrap-up)
     sec_budget = max(40, outline.target_words // max(1, len(outline.sections)))  # hard cap basis per section
     kw = outline.keyword

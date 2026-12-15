@@ -27,9 +27,9 @@ def _clean(s: str) -> str:
     return " ".join(re.sub(r"[^A-Za-z0-9, ]", " ", s).split())
 
 
-def illustration_prompt(title: str, keywords: list[str]) -> str:
+def illustration_prompt(title: str, keywords: list[str], style: str = "") -> str:
     subject = _clean(", ".join([title, *keywords[:2]]))
-    head, tail = "editorial illustration, ", f", {_STYLE}"
+    head, tail = "editorial illustration, ", f", {style or _STYLE}"
     room = 200 - len(head) - len(tail)
     return head + subject[:room].rstrip(" ,") + tail
 
@@ -65,7 +65,7 @@ def ai_illustration_url(prompt: str, seed: int) -> str:
     return ""
 
 
-def unsplash_url(keywords: list[str] | str, access_key: str) -> tuple[str, str]:
+def unsplash_url(keywords: list[str] | str, access_key: str, page: int = 1) -> tuple[str, str]:
     if not access_key:
         return "", ""
     q = keywords if isinstance(keywords, str) else " ".join(keywords)
@@ -73,7 +73,7 @@ def unsplash_url(keywords: list[str] | str, access_key: str) -> tuple[str, str]:
     try:
         with httpx.Client(timeout=15, transport=_transport) as c:
             r = c.get("https://api.unsplash.com/search/photos", headers=hdr,
-                      params={"query": q, "orientation": "landscape", "per_page": 1})
+                      params={"query": q, "orientation": "landscape", "per_page": 1, "page": page})
             r.raise_for_status()
             hit = r.json()["results"][0]
             raw = hit["urls"]["raw"]
@@ -95,9 +95,15 @@ def unsplash_url(keywords: list[str] | str, access_key: str) -> tuple[str, str]:
     return "", ""
 
 
-def pick_cover(title: str, keywords: list[str], seed: int | None = None) -> tuple[str, str]:
+def seed_for(title: str, attempt: int = 0) -> int:
+    """Same title + attempt = same cover; every re-roll (attempt + 1) is a different one."""
+    return (zlib.crc32(title.encode()) + attempt * 7919) % _MAX_SEED
+
+
+def pick_cover(title: str, keywords: list[str], seed: int | None = None, style: str = "", attempt: int = 0) -> tuple[str, str]:
+    """style: art direction text for the illustration (default: the old warm flat style)."""
     if seed is None:
-        seed = zlib.crc32(title.encode()) % _MAX_SEED
-    if url := ai_illustration_url(illustration_prompt(title, keywords), seed):
+        seed = seed_for(title, attempt)
+    if url := ai_illustration_url(illustration_prompt(title, keywords, style), seed):
         return url, ""
-    return unsplash_url(keywords or [title], get_settings().unsplash_access_key)
+    return unsplash_url(keywords or [title], get_settings().unsplash_access_key, attempt + 1)

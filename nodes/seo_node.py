@@ -84,11 +84,14 @@ def seo_node(state: BlogState, config) -> dict:
     fin = lambda d: add_footer(ensure_links(d, repo, base, src), repo, cands, base, sources=src)  # noqa: E731 footer last
     draft = fin(state["draft"])
     report = audit(draft, kw, site_base_url=base)
-    if any(c.name == "has_images" and not c.passed for c in report.checks) and not state.get("media_retried"):
+    swapped = state.get("status") == "media_swap"  # pictures changed on their own: the prose stays as it is
+    if any(c.name == "has_images" and not c.passed for c in report.checks) and not state.get("media_retried") and not swapped:
         say(config, "🖼️ No images yet, retrying media once…")
-        return {"media_retried": True, "media": None, "status": "seo_retry_media"}  # draft untouched: no footer yet
-    if any(not c.passed for c in report.checks):
-        failed = [c.name for c in report.checks if not c.passed]
+        return {"media_retried": True, "media": None, "media_attempt": state.get("media_attempt", 0) + 1,
+                "status": "seo_retry_media"}  # draft untouched: no footer yet
+    # no picture beats a wrong one: a missing image is never something the text model should "fix"
+    failed = [c.name for c in report.checks if not c.passed and c.name != "has_images"]
+    if failed and not swapped:
         better = run_seo_optimize(draft, report, outline, session_id=sid(state))
         if better != draft and not state.get("redo_media"):  # new title, summary, headings or opening: check those too
             better = recheck(draft, better, fact_sources(state, config), session_id=sid(state))
