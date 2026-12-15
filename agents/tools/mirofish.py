@@ -346,7 +346,8 @@ def _run(post: str, background: str, platform: str, agents: int, rounds: int, de
         "project_id": project, "graph_id": graph, "enable_twitter": platform == "twitter",
         "enable_reddit": platform == "reddit"}).get("simulation_id"), "simulation_id")
     started.append(sim)  # known from here; /stop is only sent once /start was attempted (see simulate)
-    body: dict = {"simulation_id": sim, "parallel_profile_count": 5}
+    # The seed already describes each person, so no model call per profile (cheaper; Groq also rejected most of them).
+    body: dict = {"simulation_id": sim, "parallel_profile_count": 5, "use_llm_for_profiles": False}
     if types:
         body["entity_types"] = types
     prep = _call("POST", "/api/simulation/prepare", json=body, timeout=120)

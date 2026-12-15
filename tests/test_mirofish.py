@@ -94,6 +94,8 @@ def test_full_lifecycle_and_store(fake):
     assert p.index("/api/graph/build") < p.index("/api/simulation/start") < p.index("/api/simulation/sim_1/run-status")
     create = next(k["json"] for m, pp, k in fake.calls if pp.endswith("/create"))
     assert create["enable_twitter"] and not create["enable_reddit"]
+    prep = next(k["json"] for m, pp, k in fake.calls if pp.endswith("/prepare"))
+    assert prep["use_llm_for_profiles"] is False
     assert [x["score"] for x in get_store().sims("r1")] == [r.score]
 
 

@@ -46,6 +46,17 @@ RUN sed -i 's/^        ) if candidates else \[\]$/&\n        if os.environ.get("
  && for f in scripts/run_twitter_simulation.py scripts/run_reddit_simulation.py; do \
       grep -qF 'MIROFISH_ALL_AWAKE' "$f" && grep -qF 'MIROFISH_MAX_AWAKE' "$f" || { echo "patch failed: awake patch not applied in $f" >&2; exit 1; }; \
     done
+# Patch 4: camel sends "required" for tools without parameters (do_nothing) and Groq rejects every such call.
+RUN python - <<'PY'
+from pathlib import Path
+f = Path("/app/backend/.venv/lib/python3.11/site-packages/camel/toolkits/function_tool.py")
+s = f.read_text()
+old = "    openai_tool_schema = sanitize_and_enforce_required(openai_tool_schema)\n"
+assert s.count(old) == 1, "patch failed: camel function_tool.py changed"
+f.write_text(s.replace(old, old + '''    if not parameters_dict.get("properties"):
+        openai_tool_schema["function"]["parameters"].pop("required", None)
+'''))
+PY
 RUN useradd --create-home --uid 1000 mirofish \
  && mkdir -p uploads logs && chown mirofish:mirofish uploads logs
 # OASIS makedirs its default db dir inside the root-owned venv.

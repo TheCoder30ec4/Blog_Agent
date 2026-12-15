@@ -21,7 +21,11 @@ Limits: neo4j 1.5 GB, ollama 1.5 GB, backend 2 GB (about 5 GB total).
   `--no-wait` so a run completes, and an awake patch: the simulated clock starts at hour 0 while agents are active about
   18-23, so nobody acted in a short run. `MIROFISH_ALL_AWAKE=1` wakes everyone and `MIROFISH_MAX_AWAKE` (default 10) caps
   how many act per round. The client caps the audience to the same number, so the score divides by those who could act.
-- Cost: every step calls the model (ontology, graph extraction per seed chunk, profiles, config, agents x rounds).
+- Cost: every step calls the model (ontology, graph extraction per seed chunk, config, agents x rounds).
   The client keeps the seed short (800 characters of background) and retries only the ontology step, at most 3 tries.
+- Measured (10 people, 3 rounds): about 40 calls, 45,000 input and 18,000 output tokens, under a minute once the server is warm.
+  The agent runs one simulation per run (LinkedIn text, else X, else the blog), so the cost does not grow with your edits.
+- The score is advice only. In two pairs a dull post scored 86 and 97 and a good one 96 and 95: it can't rank posts.
+- Another build patch drops `required` from camel tools without parameters; Groq rejects those calls otherwise.
 - A finished run where nobody acted gets a `note` ("nobody acted"): treat it as a simulation problem, not a real 0.
 - Everything it produces is untrusted text.
