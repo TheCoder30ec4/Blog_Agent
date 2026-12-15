@@ -263,3 +263,70 @@ def test_m2_models_and_state():
 
 def test_draft_hero_image_default():
     assert Draft(title="t", slug="s", markdown="m").hero_image == ""
+
+
+# ---------------------------------------------------------------- Groq provider
+OSS120, OSS20 = "openai/gpt-oss-120b", "openai/gpt-oss-20b"
+
+
+@pytest.fixture
+def groq(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk-test-secret")
+    get_settings.cache_clear()
+
+
+def test_groq_resolves_provider_and_sends_no_gateway_credentials(groq):
+    gw = Gateway({OSS120: ["hi from groq"]})
+    assert _complete(gw, session_id="t1") == "hi from groq"
+    req = gw.requests[0]
+    assert req.url.host == "api.groq.com"
+    assert req.headers["authorization"] == "Bearer gsk-test-secret"
+    sent = str(req.headers.raw)
+    assert "cf-" not in sent.lower() and "sk-test-secret" not in sent.replace("gsk-test-secret", "")
+    assert "x-session-id" not in req.headers
+    assert "gsk-test-secret" not in repr(get_settings())
+
+
+def test_groq_rejects_gateway_models_and_skips_feedback(groq, monkeypatch):
+    with pytest.raises(ValueError):
+        get_model(model=Q)
+    monkeypatch.setattr(call_llm.httpx, "post", lambda *a, **k: pytest.fail("feedback sent to Groq"))
+    assert call_llm.report_feedback("x") is False
+
+
+def test_groq_needs_key(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "GROQ")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    get_settings.cache_clear()
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        get_settings()
+
+
+@pytest.mark.parametrize("header,expected", [("7", 7.0), ("9999", 60.0), ("soon", 1.0), (None, 1.0)])
+def test_429_waits_retry_after_then_recovers(groq, monkeypatch, header, expected):
+    waits, calls = [], []
+    monkeypatch.setattr(call_llm, "_sleep", waits.append)
+
+    def handle(req):
+        calls.append(req)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"retry-after": header} if header else {},
+                                  json={"error": {"code": "rate_limit_exceeded", "message": "slow"}})
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=_sse("ok", OSS120))
+
+    assert complete("hi", http_client=httpx.Client(transport=httpx.MockTransport(handle))) == "ok"
+    assert waits == [expected]
+
+
+def test_groq_persistent_429_and_bad_tool_call_fall_back(groq):
+    gw = Gateway({OSS120: [429, 429, 429], OSS20: ["small ok"]})
+    assert _complete(gw) == "small ok"
+    gw = Gateway({OSS120: [(400, "tool_use_failed")], OSS20: ["small ok"]})
+    assert _complete(gw) == "small ok"
+    assert gw.models == [OSS120, OSS20]
+
+
+def test_non_breaking_chars_normalised(groq):
+    gw = Gateway({OSS120: ["sub\u2011second\u202fsprint\u00a0now"]})
+    assert _complete(gw) == "sub-second sprint now"

@@ -11,10 +11,10 @@ get_settings() -> Settings            # cached; frozen dataclass; repr() hides s
 # env: BLOG_AGENT_ENV=<path to .env> else ./.env else repo-root .env; process env overrides file
 
 # agents/utils/call_llm.py
-ALLOWED_MODELS = {"qwen3.5:4b", "gemma4:e2b"}
+ALLOWED_MODELS = {"GATEWAY": {"qwen3.5:4b", "gemma4:e2b"}, "GROQ": {"openai/gpt-oss-120b", "openai/gpt-oss-20b"}}  # by LLM_PROVIDER
 class LLMUnavailable(Exception): ...
 get_model(role: str = "default", *, session_id: str | None = None, model: str | None = None) -> BaseChatModel
-    # FallbackChatModel: qwen -> gemma per call. bind_tools works, usable in create_deep_agent.
+    # FallbackChatModel: primary -> fallback per call. bind_tools works, usable in create_deep_agent.
 complete(prompt: str, *, session_id: str | None = None, system: str | None = None) -> str
 invoke_json(messages_or_prompt: str | list[BaseMessage], schema: type[BaseModel], *, session_id: str | None = None) -> BaseModel
 report_feedback(message, *, request_id=None, kind="bad_answer", severity="medium", session_id=None) -> bool

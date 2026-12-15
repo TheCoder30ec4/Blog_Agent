@@ -33,7 +33,7 @@ flowchart TD
 
 The agents use personas (researcher, writer, critic). After the critic, the critic re-reads its own critique against the draft and the sources (`reflect`) and picks where to loop back: more research, a new plan, a rewrite, or accept. At most 3 reflection rounds; then the run moves on.
 
-State is checkpointed in SQLite (`runs/checkpoints.sqlite`), so a run survives restarts and can be resumed by thread id. Any LLM outage (qwen3.5:4b then gemma4:e2b both down) ends the run cleanly with a WhatsApp notice.
+State is checkpointed in SQLite (`runs/checkpoints.sqlite`), so a run survives restarts and can be resumed by thread id. Any LLM outage (primary and fallback models both down) ends the run cleanly with a WhatsApp notice.
 
 ## Setup
 
@@ -43,7 +43,9 @@ brew install libmagic          # needed by neonize (WhatsApp)
 cp .env.example .env           # then fill in the keys
 ```
 
-Environment (see `.env.example`): `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `CF_ACCESS_CLIENT_ID/SECRET`, `GITHUB_TOKEN`, `WEBSITE_MCP_URL`, `WEBSITE_MCP_API_TOKEN`, `SITE_BASE_URL`, `WHATSAPP_OWNER_NUMBER` (digits with country code), `DEVTO_API_KEY`, `HASHNODE_TOKEN`, `HASHNODE_PUBLICATION_ID`, `GIPHY_API_KEY`, `IMGFLIP_USER/PASS`. Cross-posting and media sources are skipped when their keys are missing.
+LLM provider: `LLM_PROVIDER=GROQ` uses Groq with `GROQ_API_KEY` (`openai/gpt-oss-120b`, fallback `openai/gpt-oss-20b`; override with `GROQ_MODEL` / `GROQ_FALLBACK_MODEL`). `LLM_PROVIDER=GATEWAY` (default) uses the self-hosted gateway with the `LLM_*` and `CF_ACCESS_*` keys. PocketFlow follows the same setting.
+
+Environment (see `.env.example`): `LLM_PROVIDER`, `GROQ_API_KEY`, `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_FALLBACK_MODEL`, `CF_ACCESS_CLIENT_ID/SECRET`, `GITHUB_TOKEN`, `WEBSITE_MCP_URL`, `WEBSITE_MCP_API_TOKEN`, `SITE_BASE_URL`, `WHATSAPP_OWNER_NUMBER` (digits with country code), `DEVTO_API_KEY`, `HASHNODE_TOKEN`, `HASHNODE_PUBLICATION_ID`, `GIPHY_API_KEY`, `IMGFLIP_USER/PASS`. Cross-posting and media sources are skipped when their keys are missing.
 
 Optional: `GITHUB_OWNER` (whose repos to rank; defaults to the token's own login) and `BLOG_AGENT_REPO_TIMEOUT_S` (repo choice timeout, default 1800).
 

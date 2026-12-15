@@ -17,7 +17,7 @@ from contracts import BlogState
 
 log = logging.getLogger(__name__)
 
-LLM_DOWN_MSG = "LLM unavailable on qwen3.5:4b and gemma4:e2b: consider an alternative model"
+LLM_DOWN_MSG = "LLM unavailable: primary and fallback models both failed (check LLM_PROVIDER and its API key)"
 MAX_CRITIC_ROUNDS = 3
 MAX_REFLECTION_ROUNDS = 3
 MAX_READ_MINUTES = 3

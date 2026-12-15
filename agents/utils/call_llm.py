@@ -1,10 +1,11 @@
-"""Single LLM entry point for the whole pipeline (OpenAI-compatible gateway).
+"""Single LLM entry point for the whole pipeline (OpenAI-compatible: own gateway or Groq).
 
-Rules (gateway spec):
-- Only ALLOWED_MODELS. Primary LLM_MODEL (qwen3.5:4b), fallback LLM_FALLBACK_MODEL (gemma4:e2b).
-- Headers on every request: CF-Access-Client-Id/Secret, X-Session-Id, X-End-User=blog-agent.
-- Retry ONLY on 5xx (exponential backoff, 3 tries). Other 4xx fail fast, except
-  403 model_not_allowed which falls back.
+Rules:
+- LLM_PROVIDER picks the provider; only its ALLOWED_MODELS are accepted.
+  GATEWAY: qwen3.5:4b -> gemma4:e2b. GROQ: openai/gpt-oss-120b -> openai/gpt-oss-20b.
+- Gateway only: CF-Access-Client-Id/Secret, X-Session-Id, X-End-User headers and /feedback.
+- Retry on 5xx (exponential backoff) and 429 (Retry-After, capped), 3 tries, then fall back.
+  Other 4xx fail fast, except FALLBACK_CODES (model-specific errors) which fall back.
 - Fallback primary -> fallback on: exception after retries, empty output,
   invalid JSON (after one repair retry, for invoke_json). Both fail -> LLMUnavailable.
 - Each call appends a JSON line (request id, usage, no prompts/secrets) to
@@ -40,7 +41,13 @@ from pydantic import BaseModel
 
 from agents.utils.settings import get_settings
 
-ALLOWED_MODELS = frozenset({"qwen3.5:4b", "gemma4:e2b"})
+ALLOWED_MODELS = {
+    "GATEWAY": frozenset({"qwen3.5:4b", "gemma4:e2b"}),
+    "GROQ": frozenset({"openai/gpt-oss-120b", "openai/gpt-oss-20b"}),
+}
+# tool_use_failed / json_validate_failed: Groq rejected the model's own malformed output (400).
+FALLBACK_CODES = frozenset({"model_not_allowed", "tool_use_failed", "json_validate_failed"})
+MAX_RETRY_AFTER_S = 60.0
 MAX_TRIES = 3
 BACKOFF_S = 1.0
 _sleep = time.sleep  # patched in tests
@@ -52,13 +59,20 @@ class LLMUnavailable(Exception):
 
 # ---------------------------------------------------------------- construction
 
+def _is_groq() -> bool:
+    return get_settings().llm_provider == "GROQ"
+
+
 def _check_model(name: str) -> str:
-    if name not in ALLOWED_MODELS:
-        raise ValueError(f"model {name!r} not allowed; use one of {sorted(ALLOWED_MODELS)}")
+    allowed = ALLOWED_MODELS["GROQ" if _is_groq() else "GATEWAY"]
+    if name not in allowed:
+        raise ValueError(f"model {name!r} not allowed; use one of {sorted(allowed)}")
     return name
 
 
 def _headers(session_id: str | None) -> dict[str, str]:
+    if _is_groq():
+        return {}
     s = get_settings()
     return {
         "CF-Access-Client-Id": s.cf_access_client_id,
@@ -136,9 +150,21 @@ def _retry(fn: Callable[[], Any]) -> Any:
         try:
             return fn()
         except openai.APIStatusError as e:
-            if e.status_code < 500 or i == MAX_TRIES - 1:
+            if not _transient(e) or i == MAX_TRIES - 1:
                 raise
-            _sleep(BACKOFF_S * 2**i)
+            _sleep(_wait_s(e, i))
+
+
+def _transient(e: openai.APIStatusError) -> bool:
+    return e.status_code >= 500 or e.status_code == 429
+
+
+def _wait_s(e: openai.APIStatusError, i: int) -> float:
+    """Retry-After seconds when the server gives them (capped), else exponential backoff."""
+    try:
+        return min(max(float(e.response.headers["retry-after"]), 0.0), MAX_RETRY_AFTER_S)
+    except (KeyError, ValueError):
+        return BACKOFF_S * 2**i
 
 
 def _err_code(e: openai.APIStatusError) -> str | None:
@@ -178,7 +204,7 @@ def _run(
                 return out
             last = LLMUnavailable(f"{name}: empty response")
         except openai.APIStatusError as e:
-            if e.status_code < 500 and not (e.status_code == 403 and _err_code(e) == "model_not_allowed"):
+            if not _transient(e) and _err_code(e) not in FALLBACK_CODES:
                 raise  # fail fast: 400/401/403/...
             last = e
         except Exception as e:  # noqa: BLE001 - timeouts, connection errors -> fallback
@@ -228,7 +254,7 @@ def get_model(
     model: str | None = None,
     http_client: httpx.Client | None = None,
 ) -> BaseChatModel:
-    """Chat model with qwen->gemma fallback. `role` is informational (future per-role tuning)."""
+    """Chat model with primary->fallback. `role` is informational (future per-role tuning)."""
     if model is not None:
         _check_model(model)
     _check_model(get_settings().llm_model)
@@ -241,8 +267,12 @@ _THINK = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.DOTALL)
 
 
+# gpt-oss emits non-breaking hyphens/spaces that break search, word counts and copy-paste.
+_ODD_CHARS = str.maketrans({"\u2011": "-", "\u202f": " ", "\u00a0": " "})
+
+
 def strip_think(text: str) -> str:
-    return _THINK.sub("", text).strip()
+    return _THINK.sub("", text).translate(_ODD_CHARS).strip()
 
 
 def _as_messages(x: str | list[BaseMessage]) -> list[BaseMessage]:
@@ -300,9 +330,11 @@ def invoke_json(
 
 def report_feedback(message: str, *, request_id: str | None = None, kind: str = "bad_answer",
                     severity: str = "medium", session_id: str | None = None) -> bool:
-    """POST {LLM_BASE_URL}/feedback. Returns True on 2xx; never raises."""
+    """POST {LLM_BASE_URL}/feedback (gateway only). Returns True on 2xx; never raises."""
     if kind not in {"bug", "bad_answer", "other"} or severity not in {"low", "medium", "high"}:
         raise ValueError("bad kind/severity")
+    if _is_groq():
+        return False
     s = get_settings()
     body = {"message": message, "request_id": request_id, "kind": kind,
             "severity": severity, "session_id": session_id}
