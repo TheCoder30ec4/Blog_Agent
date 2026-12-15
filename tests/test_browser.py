@@ -233,7 +233,7 @@ def test_research_start_urls_hosts_and_goal(server, sites, monkeypatch):
     assert len(out) == 2 and all(r.ok for r in out)
     first = f.calls[0][1]
     assert first["url"].startswith("https://hn.algolia.com/") and first["allowed_hosts"].count("news.ycombinator.com") == 1
-    assert "read only" in first["goal"] and "never click like" in first["goal"] and "why_it_works" in first["goal"]
+    assert "read only" in first["goal"] and "never click like" in first["goal"] and "summary" in first["goal"]
     assert len(first["goal"]) <= 2000
 
 
@@ -339,3 +339,18 @@ HARMLESS = ["Note the comment count and number of likes for each item.", "Note t
 @pytest.mark.parametrize("text,safe", [(t, False) for t in HOSTILE] + [(t, True) for t in HARMLESS])
 def test_goal_is_safe_hostile_and_harmless(text, safe):
     assert bt.goal_is_safe(text, ["news.ycombinator.com"]) is safe
+
+
+def test_search_uses_a_few_words_not_the_sentence():
+    assert bt.keywords("write about how to get started with Python and also add YouTube links") == "started Python"
+    assert bt.keywords("AI agents that use a real browser") == "AI agents browser"
+    assert bt.keywords("how to") == "how to"
+    assert "q=AI+agents+browser" in bt._site_start("dev.to", "AI agents that use a real browser")[0]
+
+
+def test_blocked_with_items_counts_and_signed_out_site_is_named_once(server, sites):
+    f = server({"browser_task_run": [ok(status="blocked")]})
+    assert bt.research("topic", max_sites=1)[0].ok and len(f.calls) == 1
+    f = server({"browser_task_run": [ok(status="done", data={"results": []}, sources=[{"url": "https://x.com/i/jf/onboarding/web?mode=login"}])]})
+    r = bt.research("topic", max_sites=1)[0]
+    assert r.status == "blocked" and "not signed in" in r.reason and len(f.calls) == 1
