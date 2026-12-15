@@ -1,0 +1,115 @@
+"""One conversation over WhatsApp and the dashboard (implements the Channel protocol).
+
+Every message, both ways, is stored first. WhatsApp is best effort: a drop or an error is logged
+and never loses a message or stops a run.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+from collections import deque
+from pathlib import Path
+
+from agents.tools.whatsapp_tool import Channel, Reply, parse_reply
+
+log = logging.getLogger(__name__)
+
+MIRROR = "🖥️ "
+MAX_TEXT = 4000
+AWAITING = "awaiting_review"
+
+
+class StaleVersion(Exception):
+    """The version the owner clicked is not the one awaiting review any more."""
+
+
+class ChannelHub:
+    def __init__(self, whatsapp: Channel | None, store) -> None:
+        self.wa = whatsapp
+        self.store = store
+        self.run_id = ""  # set by main while a run is active; tags messages
+        self._q: queue.Queue[Reply] = queue.Queue()
+        self._echo: deque[str] = deque(maxlen=100)  # texts we sent to WhatsApp, to drop their echo
+        self._lock = threading.Lock()
+        if whatsapp is not None and hasattr(whatsapp, "on_text"):
+            whatsapp.on_text = self.from_whatsapp
+
+    # -- state ------------------------------------------------------------
+    def whatsapp_state(self) -> dict:
+        if self.wa is None:
+            return {"state": "off", "qr": None}
+        return {"state": getattr(self.wa, "state", "connected"), "qr": getattr(self.wa, "qr", None)}
+
+    def _connected(self) -> bool:
+        return self.wa is not None and self.whatsapp_state()["state"] == "connected"
+
+    def reconnect(self) -> None:
+        if self.wa is not None and hasattr(self.wa, "reconnect"):
+            self.wa.reconnect()
+
+    # -- whatsapp side ----------------------------------------------------
+    def _to_whatsapp(self, text: str) -> bool:
+        if not self._connected():
+            return False
+        try:
+            with self._lock:
+                self._echo.append(text.strip())
+            self.wa.send_text(text)
+            return True
+        except Exception as e:  # noqa: BLE001  WhatsApp must never stop a run
+            self.store.add_event(f"whatsapp send failed: {type(e).__name__}", level="warn", kind="whatsapp")
+            return False
+
+    def from_whatsapp(self, text: str) -> None:
+        """Owner text from WhatsApp: stored, queued. Our own mirrored text is not a command."""
+        text = (text or "").strip()[:MAX_TEXT]
+        if not text:
+            return
+        with self._lock:
+            echo = text in self._echo
+        if text.startswith(MIRROR.strip()) or echo:
+            return
+        self.store.add_message(text, direction="in", via="whatsapp", run_id=self.run_id)
+        self._q.put(parse_reply(text))
+
+    # -- Channel protocol -------------------------------------------------
+    def send_text(self, text: str) -> None:
+        self.store.add_message(text, direction="out", via="agent", run_id=self.run_id,
+                               delivered=self._connected())
+        self._to_whatsapp(text)
+
+    def send_document(self, path: Path, caption: str) -> None:
+        self.store.add_message(caption, direction="out", via="agent", run_id=self.run_id,
+                               document=Path(path).name, delivered=self._connected())
+        if self._connected():
+            try:
+                self.wa.send_document(path, caption)
+            except Exception as e:  # noqa: BLE001
+                self.store.add_event(f"whatsapp document failed: {type(e).__name__}", level="warn", kind="whatsapp")
+
+    def wait_for_reply(self, timeout_s: float) -> Reply | None:
+        try:
+            return self._q.get(timeout=max(0.0, timeout_s or 0))
+        except queue.Empty:
+            return None
+
+    # -- dashboard side ---------------------------------------------------
+    def awaiting(self, run_id: str = "") -> list[dict]:
+        return self.store.posts(run_id=run_id or None, status=AWAITING)
+
+    def submit(self, text: str, *, via: str = "dashboard", run_id: str = "", version: int | None = None,
+               network: str | None = None) -> None:
+        """network: compare `version` with that network's post only (else with any post awaiting review)."""
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("empty message")
+        if len(text) > MAX_TEXT:
+            raise ValueError("message too long")
+        live = {p["version"] for p in self.awaiting(run_id) if network in (None, p["network"])}
+        if version is not None and int(version) not in live:
+            raise StaleVersion(f"version {version} is not awaiting review")
+        self.store.add_message(text, direction="in", via=via, run_id=run_id or self.run_id)
+        self._to_whatsapp(MIRROR + text)
+        self._q.put(parse_reply(text))

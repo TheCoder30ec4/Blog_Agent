@@ -131,3 +131,29 @@ def test_split_message():
     assert len(parts) == 3
     assert "\n".join(parts) == text
     assert [len(p) for p in split_message("b" * 8000)] == [3500, 3500, 1000]
+
+
+def test_state_qr_and_text_hook(tmp_path):
+    seen = []
+    ch = WhatsAppChannel(OWNER, tmp_path / "s.db", on_text=seen.append)
+    assert ch.state == "connecting" and ch.qr is None
+    ch._on_qr(None, b"2@pair-code")
+    assert (ch.state, ch.qr) == ("qr", "2@pair-code")
+    ch._on_connected()
+    assert (ch.state, ch.qr) == ("connected", None)
+    ch._on_disconnected()
+    assert ch.state == "disconnected"
+    info = NS(MessageSource=NS(IsFromMe=False, IsGroup=False, Chat=_jid(OWNER), Sender=_jid(OWNER), SenderAlt=None), ID="1")
+    ch._on_message(None, NS(Info=info, Message=NS(conversation="hello", extendedTextMessage=None)))
+    assert seen == ["hello"] and ch.wait_for_reply(0) is None
+
+
+def test_reconnect_only_when_down(tmp_path, monkeypatch):
+    ch = WhatsAppChannel(OWNER, tmp_path / "s.db")
+    calls = []
+    monkeypatch.setattr(ch, "start", lambda: calls.append(1))
+    ch.state = "connected"
+    ch.reconnect()
+    ch.state = "disconnected"
+    ch.reconnect()
+    assert calls == [1]
