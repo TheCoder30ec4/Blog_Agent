@@ -128,7 +128,7 @@ def test_unclear_result_is_unconfirmed_and_never_posted_again(net):
     b = net(Browser(post=BrowserResult(status="timeout", reason="may have started, outcome unknown"), verify=seen("something else")))
     s = get_store()
     assert st.publish_social(p, approved_version=1, run_id="r1", store=s).status == "unconfirmed"
-    assert st.publish_social(p, approved_version=1, run_id="r1", store=s).status == "failed"  # refused: no new task
+    assert st.publish_social(p, approved_version=1, run_id="r1", store=s).status == "unconfirmed"  # no new task
     assert b.n() == 1 and s.get_post("r1", "x")["status"] == "unconfirmed"
 
 
@@ -438,5 +438,52 @@ def test_real_publish_through_the_run_posts_each_network_once(run, net, monkeypa
     assert b.n() == 2 and "posted https://x.com/me/status/1" in run.texts
     run.reply("approve")  # nothing is waiting any more
     p = SocialPost(network="x", text=f"x post v1 {link}", version=1)
-    assert st.publish_social(p, approved_version=1, run_id="t1", store=get_store()).status == "failed"
+    assert st.publish_social(p, approved_version=1, run_id="t1", store=get_store()).status == "posted"
     assert b.n() == 2
+
+
+# ---- review fixes ----
+def test_skipped_blog_means_no_post_linking_to_it(run):
+    _full(run)
+    run.reply("skip blog")
+    run.reply("approve")
+    assert not run.pub.calls and "publish_blog" not in run.mcp.names
+    assert "Blog: skipped" in run.texts
+
+
+def test_existing_claim_means_unconfirmed_even_while_publishing(net):
+    p = approved()
+    s = get_store()
+    s.claim_publish("r1", "x", 1)
+    s.save_post("r1", "x", version=1, text=p.text, status="publishing")
+    b = net(Browser(verify=seen()))
+    r = st.publish_social(p, approved_version=1, run_id="r1", store=s)
+    assert r.status == "unconfirmed" and not b.tasks
+
+
+def test_started_task_not_on_profile_is_not_proof(net):
+    p = approved()
+    b = net(Browser(post=BrowserResult(status="failed", task_id="t9", reason="element missing"), verify=seen("other")))
+    assert st.publish_social(p, approved_version=1, run_id="r1", store=get_store()).status == "unconfirmed"
+    assert b.n() == 1
+    p2 = approved("second post", net_="linkedin")
+    net(Browser(post=BrowserResult(status="done", task_id="t1", data={"posted": False}), verify=seen("other")))
+    assert st.publish_social(p2, approved_version=1, run_id="r1", store=get_store()).status == "failed"
+
+
+def test_text_with_goal_delimiters_refused_and_quotes_cleaned(net):
+    s = get_store()
+    bad = approved("use <<< and >>> here")
+    b = net(Browser(verify=seen()))
+    assert st.publish_social(bad, approved_version=1, run_id="r1", store=s).status == "failed" and not b.tasks
+    g = st.post_goal("x", 'He said "hi"\nthere "friend"')
+    assert 'starts with the words "He said hi there' in g and 'friend""' not in g
+
+
+def test_changes_for_a_skipped_network_brings_it_back(run):
+    _full(run)
+    run.reply("skip x")
+    run.reply("changes x: punchier")
+    st_ = run.state()
+    assert "x" not in st_["skipped"] and [p.version for p in st_["social"]] == [1, 2]
+    assert ("x", "punchier") in run.writes_social

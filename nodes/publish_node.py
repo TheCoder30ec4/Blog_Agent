@@ -51,6 +51,10 @@ def publish_package(state: BlogState, config) -> dict:
     elif cfg(config).get("dry_run"):
         say(config, "🧪 Dry run: approved, but nothing published.")
         return {"status": "dry_run"}
+    if "blog" in nets_ and "blog" in sk:
+        blog_ok = False
+        lines.append("Blog: skipped, so the posts that link to it were not posted. Reply 'changes linkedin: ...' or 'changes x: ...' "
+                     "to bring a post back, or approve the blog first.")
     results = list(state.get("social_results") or [])
     done = {r.network for r in results if r.status in ("posted", "unconfirmed")}
     store = get_store()

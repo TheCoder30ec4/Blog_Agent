@@ -38,7 +38,7 @@ def _edge(text: str, n: int = 6) -> tuple[str, str]:
 
 
 def post_goal(network: str, text: str) -> str:
-    first, last = _edge(text)
+    first, last = _edge(" ".join(text.replace('"', " ").split()))
     aud = "Anyone" if network == "linkedin" else "Everyone"
     return (
         f"The {_NAMES[network]} post composer is open and should already contain the post text. Check that the text starts "
@@ -113,8 +113,14 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
 
     if approved_version is None or approved_version != post.version:
         return refuse("not approved at this version")
+    if store.publish_claim(run_id, net):  # a crash or an earlier attempt: never post again on our own
+        if row and row["status"] == "posted":
+            return SocialResult(network=net, status="posted", url=row["url"])
+        return SocialResult(network=net, status="unconfirmed", note="a post attempt was already started; look at your profile")
     if not row or row["status"] not in ("approved", "failed") or row["version"] != post.version or row["text"] != post.text:
         return refuse("the text is not the approved text")
+    if "<<<" in post.text or ">>>" in post.text:
+        return refuse("the text contains <<< or >>>, which the browser instructions use; please reword")
     url, goal, prof = start_url(net, post.text), post_goal(net, post.text), profile_url(net)
     if len(url) > URL_MAX or len(goal) > GOAL_MAX:
         return refuse("the post is too long to hand to the browser agent safely")
@@ -126,7 +132,8 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
         return _finish(store, run_id, post, "unconfirmed", note="a post attempt was already started; check the profile")
     _save(store, run_id, post, "publishing")
     res = browser_tool.run_task(url, goal, allowed_hosts=_HOSTS[net], purpose="post", max_steps=25, run_id=run_id)
-    clear_fail = res.status in ("blocked", "unavailable") and not _UNSURE.search(f"{res.reason} {res.error}")
+    never_started = res.status in ("blocked", "unavailable") and not res.task_id and not _UNSURE.search(f"{res.reason} {res.error}")
+    said_no = res.ok and isinstance(res.data, dict) and res.data.get("posted") is False
     chk = browser_tool.run_task(prof, verify_goal(net), allowed_hosts=_HOSTS[net], purpose="verify", max_steps=15,
                                 run_id=run_id)
     posts = _seen(chk) if chk.ok else None
@@ -135,9 +142,9 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
         for p in posts:
             if norm(str(p.get("text", ""))) == want:
                 return _finish(store, run_id, post, "posted", safe_url(p.get("link"), net))
-        if clear_fail:  # never clicked, and the profile does not show it
-            store.release_publish(run_id, net)
-            return _finish(store, run_id, post, "failed", note="the browser agent could not post; you can say retry")
+    if never_started or (said_no and posts is not None):  # a late profile refresh proves nothing otherwise
+        store.release_publish(run_id, net)
+        return _finish(store, run_id, post, "failed", note="the browser agent could not post; you can say retry")
     return _finish(store, run_id, post, "unconfirmed", note="could not confirm the post; please look at your profile")
 
 

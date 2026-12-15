@@ -170,7 +170,7 @@ def package_review_node(state: BlogState, config) -> dict:
         ap.pop(net, None)
         _mark(state, net, "skipped")
     elif action in ("changes", "changes_net"):
-        return _changes(state, config, action, net, body, ap)
+        return _changes(state, config, action, net, body, ap, list(sk))
     else:
         say(config, f"I did not understand that, and nothing was approved. {HELP}")
         return keep
@@ -188,12 +188,15 @@ def package_review_node(state: BlogState, config) -> dict:
             "status": "reviewed"}
 
 
-def _changes(state: BlogState, config, action: str, net: str, body: str, ap: dict) -> dict:
-    out: dict = {"approvals": ap}
+def _changes(state: BlogState, config, action: str, net: str, body: str, ap: dict, sk: list) -> dict:
+    out: dict = {"approvals": ap, "skipped": sk}
     targets = [net] if action == "changes_net" else (["blog"] if "blog" in nets(state) else [n for n in nets(state) if n in SOCIAL])
     redo = {n: body for n in targets if n in SOCIAL}
     for n in targets:
         ap.pop(n, None)  # any change voids that network's approval
+        if n in sk:  # asking for a change brings a skipped network back into review
+            out["skipped"] = [x for x in sk if x != n]
+            out["shown"] = {k: v for k, v in (state.get("shown") or {}).items() if k != n}
     if redo:
         say(config, f"🔁 Rewriting the {', '.join(LABEL[n] for n in redo)} post…")
         out["social_redo"] = redo
