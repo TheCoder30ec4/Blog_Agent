@@ -322,11 +322,20 @@ def test_429_waits_retry_after_then_recovers(groq, monkeypatch, header, expected
 def test_groq_persistent_429_and_bad_tool_call_fall_back(groq):
     gw = Gateway({OSS120: [429, 429, 429], OSS20: ["small ok"]})
     assert _complete(gw) == "small ok"
-    gw = Gateway({OSS120: [(400, "tool_use_failed")], OSS20: ["small ok"]})
+    gw = Gateway({OSS120: [(400, "tool_use_failed")] * 2, OSS20: ["small ok"]})
     assert _complete(gw) == "small ok"
-    assert gw.models == [OSS120, OSS20]
+    assert gw.models == [OSS120, OSS120, OSS20]
 
 
 def test_non_breaking_chars_normalised(groq):
     gw = Gateway({OSS120: ["sub\u2011second\u202fsprint\u00a0now"]})
     assert _complete(gw) == "sub-second sprint now"
+
+
+def test_groq_empty_reply_retried_with_low_effort_before_fallback(groq):
+    gw = Gateway({OSS120: ["", "second try"], OSS20: ["never"]})
+    assert _complete(gw) == "second try"
+    assert gw.models == [OSS120, OSS120]
+    first, second = (json.loads(r.content) for r in gw.requests)
+    assert "reasoning_effort" not in first and second["reasoning_effort"] == "low"
+    assert first["max_completion_tokens"] == call_llm.GROQ_MAX_TOKENS
