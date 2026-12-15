@@ -987,3 +987,27 @@ def test_text_and_media_feedback_rewrites_then_searches_other_pictures(h, monkey
     v2 = h.state()["draft"]
     assert len(h.writes) == n + 1 and v2.hero_image != v1.hero_image
     assert not image_urls(v2.markdown) & image_urls(v1.markdown)
+
+
+def test_backfill_learns_pictures_of_published_posts_once(h, tmp_path):
+    from agents.utils.store import Store
+    from agents.variety import backfill
+
+    h.start(repo_hint="https://github.com/octo/delta")
+    h.reply("approve")
+    store = Store(tmp_path / "fresh.sqlite")  # the run's own store already knows these pictures
+    assert backfill(store, h.graph.checkpointer) == 1
+    assert {r["key"] for r in store.recent_media(5)} >= {"https://api.openverse.org/v1/images/0/thumb/"}
+    assert backfill(store, h.graph.checkpointer) == 0  # history is no longer empty
+
+
+def test_backfill_works_on_the_sqlite_checkpoint_file(h, tmp_path):
+    from agents.utils.store import Store
+    from agents.variety import backfill
+    from workflow import sqlite_saver
+
+    saver = sqlite_saver(tmp_path / "ck")
+    g = build_graph(saver)
+    run_pipeline("t7", graph=g, repo_hint="https://github.com/octo/delta", **h.inj)
+    resume_pipeline("t7", "approve", graph=g, **h.inj)
+    assert backfill(Store(tmp_path / "fresh2.sqlite"), saver) == 1

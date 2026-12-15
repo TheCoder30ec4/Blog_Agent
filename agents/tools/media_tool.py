@@ -117,6 +117,45 @@ def _imgflip(c: httpx.Client, q: str, n: int, _s, _page: int = 1) -> list[MediaI
     ]
 
 
+def meme_templates(max_n: int = 100) -> list[dict]:
+    """Imgflip templates: {id, name, url, box_count}. Raises httpx.HTTPError / ValueError on a bad answer."""
+    with _client() as c:
+        r = c.get("https://api.imgflip.com/get_memes")
+        r.raise_for_status()
+        memes = r.json()["data"]["memes"]
+    return [
+        {"id": str(m["id"]), "name": str(m["name"]), "url": m["url"], "box_count": int(m.get("box_count") or 2)}
+        for m in memes[:max_n] if m.get("id") and m.get("name") and m.get("url")
+    ]
+
+
+def make_meme(template: dict, captions: list[str]) -> MediaItem:
+    """Caption a template: one text per box (boxes[] when it has more than two). Needs IMGFLIP_API_KEY."""
+    key = get_settings().imgflip_api_key
+    if not key:
+        raise ValueError("no imgflip key")
+    if len(captions) != template["box_count"] or not all(t.strip() for t in captions):
+        raise ValueError("one non-empty caption per box")
+    data: dict[str, str] = {"template_id": template["id"]}
+    if template["box_count"] > 2:
+        data |= {f"boxes[{i}][text]": t[:120] for i, t in enumerate(captions)}
+    else:
+        data |= {f"text{i}": t[:120] for i, t in enumerate(captions)}
+    with _client() as c:
+        r = c.post("https://api.imgflip.com/caption_image", data=data, headers={"Authorization": f"Bearer {key}"})
+        r.raise_for_status()
+        body = r.json()
+    if not body.get("success"):
+        raise ValueError("imgflip caption rejected")  # imgflip error text is not logged
+    url = body["data"]["url"]
+    if not _allowed(url):
+        raise ValueError("imgflip url not allowed")
+    return MediaItem(
+        kind="meme", url=url, alt=f"{template['name']} meme: {' / '.join(captions)}"[:200], credit="Imgflip",
+        license="Imgflip terms of use", source=body["data"].get("page_url") or "https://imgflip.com", template=template["name"],
+    )
+
+
 def _giphy(c: httpx.Client, q: str, n: int, s, page: int = 1) -> list[MediaItem]:
     r = c.get(
         "https://api.giphy.com/v1/gifs/search",

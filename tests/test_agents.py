@@ -635,3 +635,37 @@ def test_revise_only_touches_the_chosen_sections(monkeypatch):
 @pytest.mark.parametrize("bad", ["", "## Sneaky\n\n## Two headings", "```py\nopen fence", "word " * 200])
 def test_revise_keeps_the_old_text_on_a_bad_answer(monkeypatch, bad):
     assert _revise(monkeypatch, ["KEEP", bad, "KEEP"])[0] == MD
+
+
+def test_planner_and_writer_follow_the_chosen_format_and_opening(fake_llm, pf, outline, monkeypatch):
+    from agents.planning_agent import run_planning
+    from agents.writing_agent import run_writing
+    from contracts import StyleChoice
+
+    st = StyleChoice(format="myth-busting", opening="mini-dialogue", cover_style="blueprint")
+    fake_llm.say({"title": "T", "slug": "s", "keyword": "vector search", "sections": [{"heading": "H"}]})
+    run_planning(ResearchBrief(ideas=[_idea()], chosen=_idea()), pf, session_id="t", style=st, direction="write about X instead")
+    plan = str(fake_llm.prompts[-1])
+    assert "common beliefs" in plan and "two-line imagined exchange" in plan and "<owner_direction>" in plan
+    assert "{style}" not in plan
+    _script_writing(fake_llm)
+    seen = []
+    from agents.utils import call_llm
+
+    orig = call_llm.complete
+    monkeypatch.setattr(call_llm, "complete", lambda prompt, *, system=None, **k: seen.append(system) or orig(prompt, system=system, **k))
+    run_writing(outline, pf, session_id="t", style=st)
+    assert "common beliefs" in seen[0]
+
+
+def test_planning_node_picks_a_style_once_and_keeps_it(monkeypatch):
+    from nodes.planning_node import planning_node
+
+    calls = []
+    out_line = Outline(title="t", slug="s", keyword="k", sections=[])
+    monkeypatch.setattr("nodes.planning_node.run_planning", lambda *a, **k: calls.append(k) or out_line)
+    monkeypatch.setattr("nodes.planning_node.real_sources", lambda s, c: None)
+    state = {"research": None, "pocketflow": None, "thread_id": "r1"}
+    first = planning_node(state, {})["style"]
+    again = planning_node({**state, "style": first}, {})["style"]
+    assert first == again and calls[0]["style"] == first
