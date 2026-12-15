@@ -72,7 +72,7 @@ Send these from the owner number (`serve` mode):
 - `new <github url | link | topic>`: full run (blog, LinkedIn, X), ends with your approval.
 - `post <github url | link | topic>`: LinkedIn and X only.
 - `post my work`: post about your recent work.
-- `approve`, `changes: <what to change>`, `stop`: answer a preview.
+- `approve`, `changes: <what to change>`, `stop`: answer a preview. Per network: `approve x`, `skip linkedin`, `changes x: shorter`. Nothing is posted before you approve that exact text.
 - `retry x` or `retry linkedin`: retry a failed social post.
 - `redo-media <thread>`, `status`, `1`, `2`, `3` (repo choice).
 

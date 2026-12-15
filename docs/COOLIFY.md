@@ -37,7 +37,7 @@ Set these in Coolify under the `marketme` service. Empty optional values are the
 | `CF_ACCESS_CLIENT_ID` | optional | Cloudflare Access service token id for the gateway. | Cloudflare Zero Trust, service token. |
 | `CF_ACCESS_CLIENT_SECRET` | optional | Cloudflare Access service token secret. | Cloudflare Zero Trust, service token. |
 | `WHATSAPP_OWNER_NUMBER` | optional | Your number, digits with country code. Without it the dashboard runs alone and no WhatsApp. | Your phone. |
-| `GITHUB_TOKEN` | optional | Ranks your repos and reads private ones. Needs `gist` scope for secret previews. | GitHub settings, personal token. |
+| `GITHUB_TOKEN` | optional | Ranks your repos. Needs `gist` scope for draft previews. `post my work` only uses public repos. | GitHub settings, personal token. |
 | `GITHUB_OWNER` | optional | Whose repos to rank. Default: the token's login. | Your GitHub login. |
 | `WEBSITE_MCP_URL` | optional | Your website's MCP server URL. Without it, nothing is saved to the site. | Your website. |
 | `WEBSITE_MCP_API_TOKEN` | optional | Bearer token for that MCP server. | Your website. |
@@ -60,8 +60,8 @@ Set these in Coolify under the `marketme` service. Empty optional values are the
 | `MIROFISH_AGENTS` | optional | Simulated agents. Default `10`. | Your choice. |
 | `MIROFISH_ROUNDS` | optional | Simulation rounds. Default `3`. | Your choice. |
 | `MIROFISH_TIMEOUT_S` | optional | Seconds to wait for a simulation. Default `900`. | Your choice. |
-| `X_HANDLE` | optional | Your X handle, used in the footer. | Your account. |
-| `LINKEDIN_PROFILE_URL` | optional | Your LinkedIn profile URL. | Your account. |
+| `X_HANDLE` | optional | Your X handle. Needed for posting to X: the agent checks your profile after each post. | Your account. |
+| `LINKEDIN_PROFILE_URL` | optional | Full profile URL (`https://www.linkedin.com/in/...`). Needed for posting to LinkedIn: the agent checks your profile after each post. | Your account. |
 | `APP_NAME` | optional | Name shown in the dashboard. Default `MarketMe`. | Your choice. |
 
 Fixed inside the container (do not set): `BLOG_AGENT_RUNS_DIR=/data`, `LOG_DIR=/data/logs`, `DASHBOARD_HOST=0.0.0.0`.
@@ -95,8 +95,9 @@ Run exactly one copy. Do not scale the service, and do not let a new deploy star
 
 - Memory: plan for 4 to 6 GB across its services. The Ollama image is about 3 GB compressed.
 - Its scores are advice only until calibrated against real results. A failing score does not block you, and a passing one does not publish anything.
-- Set `GROQ_API_KEY` and `NEO4J_PASSWORD` in that app.
-- Make the MiroFish backend reachable from the MarketMe container, then set `MIROFISH_URL` in MarketMe to its address. Its compose binds `127.0.0.1` only, so you need its Coolify domain or a shared Docker network. This wiring is not tested here.
+- Set `GROQ_API_KEY`, `NEO4J_PASSWORD` and `MIROFISH_SECRET_KEY` in that app (make the last two up: long random strings).
+- It has no sign-in of its own. Never give it a public domain without Cloudflare Access or a similar lock in front: anyone who reaches it spends your Groq credit.
+- Make the MiroFish backend reachable from the MarketMe container, then set `MIROFISH_URL` in MarketMe to its address. Its compose binds `127.0.0.1` only, so use a shared Docker network between the two apps. This wiring is not tested here.
 
 ## Trouble
 

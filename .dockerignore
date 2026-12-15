@@ -1,4 +1,6 @@
 .env*
+**/.env
+**/.env.*
 runs
 .git
 .venv*
