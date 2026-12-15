@@ -335,3 +335,108 @@ def test_old_checkpoint_without_networks_still_runs_the_blog_flow(run):
     run.reply("2")
     run.reply("approve")
     assert "publish_blog" in run.mcp.names and not run.pub.calls
+
+
+# ---- commands, GitHub, dashboard path ----
+def _repos():
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def r(name, **kw):
+        return {"name": name, "full_name": f"me/{name}", "html_url": f"https://github.com/me/{name}", "pushed_at": now, "private": False, **kw}
+
+    return [r("pub"), r("priv", private=True), r("fork", fork=True), r("unknown", private=None), r("old", pushed_at="2020-01-01T00:00:00Z")]
+
+
+def test_my_work_uses_only_public_repos_with_recent_commits(monkeypatch):
+    import httpx
+
+    from agents.tools import github_tool as gh
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/repos") and "users" in req.url.path:
+            return httpx.Response(200, json=_repos() if req.url.params["page"] == "1" else [])
+        return httpx.Response(200, json=[{"sha": "x"}])
+
+    monkeypatch.setattr(gh, "_transport", httpx.MockTransport(handler))
+    assert [c.name for c in gh.recent_public_repos("me", None)] == ["pub"]
+
+
+def test_commands_new_post_my_work_retry(monkeypatch):
+    import types
+
+    import main
+
+    runs = []
+    monkeypatch.setattr(main, "_run", lambda args, g, ch, **k: runs.append((args.repo, args.topic, args.networks)))
+    args = types.SimpleNamespace(thread=None, repo=None, topic=None)
+    main.handle_message("new async rust", "unknown", args, None, None)
+    main.handle_message("post async rust", "unknown", args, None, None)
+    assert runs == [(None, "async rust", main.ALL), (None, "async rust", main.SOCIAL)]
+    repo = types.SimpleNamespace(url="https://github.com/me/pub", full_name="me/pub")
+    monkeypatch.setattr(main, "recent_public_repos", lambda *a, **k: [repo])
+    monkeypatch.setattr("nodes.select_repo_node._github_owner", lambda c: "me")
+
+    class Ch:
+        sent: list[str] = []
+
+        def send_text(self, t):
+            self.sent.append(t)
+
+    main.handle_message("post my work", "unknown", args, None, Ch())
+    assert runs[-1] == ("https://github.com/me/pub", None, main.SOCIAL)
+
+
+def test_retry_only_after_a_clear_failure(net, monkeypatch):
+    import main
+
+    class Ch:
+        def __init__(self):
+            self.sent = []
+
+        def send_text(self, t):
+            self.sent.append(t)
+
+    s, ch = get_store(), Ch()
+    s.save_post("r1", "x", version=1, text="hi there", status="unconfirmed")
+    main._retry("x", ch)
+    assert "Nothing to retry" in ch.sent[-1]
+    s.save_post("r1", "x", version=1, text="hi there", status="failed")
+    b = net(Browser(verify=seen("hi there")))
+    main._retry("x", ch)
+    assert b.n() == 1 and "posted" in ch.sent[-1]
+
+
+def test_dashboard_approve_is_stale_once_approved(run):
+    from agents.tools.channel_hub import ChannelHub, StaleVersion
+
+    _full(run)
+    hub = ChannelHub(None, get_store())
+    hub.submit("approve x", run_id="t1", version=1, network="x")
+    run.reply("approve x")
+    with pytest.raises(StaleVersion):
+        hub.submit("approve x", run_id="t1", version=1, network="x")
+
+
+def test_repo_post_run_and_browser_agent_off(run, monkeypatch):
+    monkeypatch.setattr("nodes.publish_node.publish_social", st.publish_social)  # the real one; no browser is configured
+    run.go(networks=["linkedin", "x"])
+    res = run.reply("2")
+    assert res["__interrupt__"] and "draft" not in run.state() and "publish_blog" not in run.mcp.names
+    run.reply("approve")
+    assert "X: not posted" in run.texts and "LinkedIn: not posted" in run.texts
+    assert get_store().publish_claim("t1", "x") is None
+
+
+def test_real_publish_through_the_run_posts_each_network_once(run, net, monkeypatch):
+    monkeypatch.setattr("nodes.publish_node.publish_social", st.publish_social)
+    link = "https://ch-varun.xyz/blog/sample-flows"
+    b = net(Browser(verify=seen(f"linkedin post v1 {link}", f"x post v1 {link}")))
+    _full(run)
+    run.reply("approve")
+    assert b.n() == 2 and "posted https://x.com/me/status/1" in run.texts
+    run.reply("approve")  # nothing is waiting any more
+    p = SocialPost(network="x", text=f"x post v1 {link}", version=1)
+    assert st.publish_social(p, approved_version=1, run_id="t1", store=get_store()).status == "failed"
+    assert b.n() == 2
