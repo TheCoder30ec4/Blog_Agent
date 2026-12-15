@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from agents.tools import crosspost_tool, media_tool
-from contracts import Draft
+from contracts import Draft, MediaItem, Outline, Section
 
 DRAFT = Draft(title="Auth flow", slug="auth", markdown="# Auth", meta_description="desc",
               tags=["Python", "AI/ML", "web-dev", "rust", "go"])
@@ -91,48 +91,33 @@ def test_host_allowlist(url, ok):
     assert media_tool._allowed(url) is ok
 
 
-def test_imgflip_bearer_caption_and_fallback_template(monkeypatch):
-    monkeypatch.setenv("IMGFLIP_API_KEY", "imgflip-test-key")
-    monkeypatch.delenv("GIPHY_API_KEY", raising=False)
-    memes = {"data": {"memes": [
-        {"id": "1", "name": "Two Buttons", "url": "https://i.imgflip.com/tb.jpg"},
-        {"id": "2", "name": "Drake Hotline Bling", "url": "https://i.imgflip.com/drake.jpg"},
-        {"id": "3", "name": "Distracted Boyfriend", "url": "https://i.imgflip.com/db.jpg"},
-        {"id": "4", "name": "Expanding Brain", "url": "https://i.imgflip.com/eb.jpg"},
-    ]}}
-    captions: list[httpx.Request] = []
-
-    def handler(req):
-        if req.url.path == "/get_memes":
-            return httpx.Response(200, json=memes)
-        if req.url.path == "/caption_image":
-            captions.append(req)
-            tid = dict(httpx.QueryParams(req.content.decode()))["template_id"]
-            return httpx.Response(200, json={"success": True, "data": {
-                "url": f"https://i.imgflip.com/cap{tid}.jpg", "page_url": "https://imgflip.com/i/x"}})
-        raise AssertionError(req.url)
-
-    items = _find(monkeypatch, handler, ["quantum physics"], kinds=("meme",), per_kind=2)
-    assert [c.headers["authorization"] for c in captions] == ["Bearer imgflip-test-key"] * 2
-    assert all("imgflip-test-key" not in str(c.url) for c in captions)
-    body = dict(httpx.QueryParams(captions[0].content.decode()))
-    assert body["text0"] == "quantum" and body["text1"] == "physics"
-    assert [i.url for i in items] == ["https://i.imgflip.com/cap2.jpg", "https://i.imgflip.com/cap3.jpg"]
-    assert "Drake" in items[0].alt
-
-
-def test_imgflip_without_key_returns_uncaptioned_template(monkeypatch):
-    monkeypatch.delenv("IMGFLIP_API_KEY", raising=False)
+def test_imgflip_search_matches_template_names_only_and_has_no_fixed_fallback(monkeypatch):
     monkeypatch.delenv("GIPHY_API_KEY", raising=False)
 
     def handler(req):
         if req.url.path == "/caption_image":
-            raise AssertionError("no caption without key")
+            raise AssertionError("search never captions")
         return httpx.Response(200, json={"data": {"memes": [
-            {"id": "2", "name": "Drake Hotline Bling", "url": "https://i.imgflip.com/drake.jpg"}]}})
+            {"id": "2", "name": "Drake Hotline Bling", "url": "https://i.imgflip.com/drake.jpg"},
+            {"id": "3", "name": "Two Buttons", "url": "https://i.imgflip.com/tb.jpg"}]}})
 
     items = _find(monkeypatch, handler, ["drake hotline"], kinds=("meme",), per_kind=1)
-    assert [i.url for i in items] == ["https://i.imgflip.com/drake.jpg"]
+    assert [i.url for i in items] == ["https://i.imgflip.com/drake.jpg"] and items[0].template == "Drake Hotline Bling"
+    assert _find(monkeypatch, handler, ["quantum physics"], kinds=("meme",), per_kind=2) == []  # no popular-template fallback
+
+
+def test_find_media_pages_and_excludes(monkeypatch):
+    seen: list[dict] = []
+
+    def handler(req):
+        seen.append(dict(req.url.params))
+        hits = [{"id": f"a{i}", "title": "t", "license": "cc0", "creator": "c"} for i in range(3)]
+        return httpx.Response(200, json={"results": hits})
+
+    skip = "https://api.openverse.org/v1/images/a0/thumb/"
+    items = _find(monkeypatch, handler, ["python"], kinds=("photo",), per_kind=2, attempt=2, exclude={skip})
+    assert seen[0]["page"] == "3"
+    assert [i.url for i in items] == [f"https://api.openverse.org/v1/images/a{i}/thumb/" for i in (1, 2)]
 
 
 def test_update_devto_resolves_url_and_puts_payload(monkeypatch):
@@ -185,3 +170,84 @@ def test_update_devto_unknown_url_and_bad_ref(monkeypatch):
         crosspost_tool.update_devto("https://dev.to/chad/missing", DRAFT, "c", "k")
     with pytest.raises(ValueError):
         crosspost_tool.update_devto("https://evil.example/x", DRAFT, "c", "k")
+
+
+# ---- feedback routing without an LLM ----
+@pytest.mark.parametrize("text,target", [
+    ("change the photos", "media"),
+    ("the pictures are not relevant", "media"),
+    ("the pictures are not relevant make sure the pictures are relevant", "media"),
+    ("different meme", "media"),
+    ("new cover image", "media"),
+    ("make the intro shorter", "text"),
+    ("picture a calmer opening, the reader is tired", "text"),
+    ("write about X instead", "topic"),
+    ("write about how python works and how to get started with python not about python interpreters", "topic"),
+    ("shorten it and change the cover", "text_and_media"),
+])
+def test_keyword_route(text, target):
+    from agents.feedback import keyword_route
+
+    assert keyword_route(text).target == target
+
+
+def test_route_feedback_falls_back_to_keywords_when_llm_is_down(monkeypatch):
+    from agents import feedback
+    from agents.utils.call_llm import LLMUnavailable
+
+    def down(*a, **k):
+        raise LLMUnavailable("down")
+
+    monkeypatch.setattr(feedback.call_llm, "invoke_json", down)
+    r = feedback.route_feedback("change the photos", session_id="t")
+    assert r.target == "media" and r.media_request == "change the photos"
+
+
+def test_route_feedback_uses_the_llm_answer(monkeypatch):
+    from agents import feedback
+    from contracts import FeedbackRoute
+
+    monkeypatch.setattr(feedback.call_llm, "invoke_json", lambda *a, **k: FeedbackRoute(target="topic"))
+    r = feedback.route_feedback("something odd", session_id="t")
+    assert r.target == "topic" and r.topic == "something odd"
+
+
+# ---- picture choice and queries ----
+def _item(alt, i=0):
+    return MediaItem(kind="photo", url=f"https://api.openverse.org/v1/images/{alt.replace(' ', '')}{i}/thumb/", alt=alt)
+
+
+def test_no_llm_only_pictures_sharing_a_word_with_the_section(monkeypatch):
+    from nodes import media_node
+
+    monkeypatch.setattr(media_node.call_llm, "invoke_json", lambda *a, **k: (_ for _ in ()).throw(media_node.LLMUnavailable("down")))
+    slots = ["Python bytecode compiler", "Cooking pasta"]
+    got = media_node.pick_for_slots(slots, [_item("traffic jam on a road"), _item("python snake")], "t")
+    assert [g.alt if g else None for g in got] == ["python snake", None]
+
+
+def test_llm_may_choose_no_picture_and_bad_indexes_are_ignored(monkeypatch):
+    from nodes import media_node
+
+    r = media_node._Picks(picks=[media_node._Pick(slot=0, candidate=None), media_node._Pick(slot=1, candidate=7),
+                                 media_node._Pick(slot=2, candidate=0), media_node._Pick(slot=3, candidate=0)])
+    monkeypatch.setattr(media_node.call_llm, "invoke_json", lambda *a, **k: r)
+    got = media_node.pick_for_slots(["a", "b", "c", "d"], [_item("one")], "t")
+    assert [bool(g) for g in got] == [False, False, True, False]
+
+
+def test_queries_drop_words_the_post_never_mentions(monkeypatch):
+    from nodes import media_node
+
+    monkeypatch.setattr(media_node.call_llm, "invoke_json", lambda *a, **k: media_node._Queries(queries=["traffic jam", "python snake", "robot"]))
+    state = {"draft": Draft(title="How Python works", slug="s", markdown="## Bytecode\n\nPython compiles files."),
+             "outline": Outline(title="t", slug="s", keyword="python", media_queries=["decision"], sections=[Section(heading="x")])}
+    qs = media_node.make_queries(state, state["draft"].markdown)
+    assert "traffic jam" not in qs and "robot" not in qs and "decision" not in qs and "python snake" in qs
+
+
+def test_no_copyable_examples_in_prompts():
+    from pathlib import Path
+
+    text = " ".join(p.read_text().lower() for p in (Path(media_tool.__file__).parents[1] / "prompts").glob("*.md"))
+    assert "traffic jam" not in text and "robot thinking" not in text

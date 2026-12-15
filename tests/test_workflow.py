@@ -12,6 +12,7 @@ from agents.tools.website_mcp import WebsiteClient
 from agents.tools.whatsapp_tool import NullChannel, Reply, parse_reply
 from agents.utils.call_llm import LLMUnavailable
 from contracts import Critique, Draft, EngagementReport, FactReport, MediaItem, Outline, Reflection, RepoCandidate, ResearchBrief, Section, TopicIdea, WebPage, WebResearch
+from agents.feedback import keyword_route
 from nodes.media_node import fill_placeholders
 from nodes.seo_node import add_footer, ensure_links
 from workflow import build_graph, drive, resume_pipeline, run_pipeline
@@ -62,8 +63,8 @@ class Harness:
             self.cloned.append(url)
             return load_pocketflow_output(FIXTURE)
 
-        def writing(outline, pf, *, media=None, feedback=None, previous=None, sources=None, repo_url="", session_id):
-            self.writes.append({"sources": sources, "repo_url": repo_url, "feedback": feedback, "previous": previous})
+        def writing(outline, pf, *, media=None, feedback=None, previous=None, sources=None, repo_url="", session_id, style=None):
+            self.writes.append({"sources": sources, "repo_url": repo_url, "feedback": feedback, "previous": previous, "style": style})
             return Draft(title="Sample Flows", slug="sample-flows", markdown=BODY, meta_description="m", tags=["a"])
 
         def revise(draft, notes, *, sources=None, only=None, session_id):
@@ -93,11 +94,12 @@ class Harness:
         photo = MediaItem(kind="photo", url="https://api.openverse.org/v1/images/0/thumb/", alt="a photo", credit="Ann", license="CC0")
         self.outline_fn = outline
         self.outline_fn = outline
+        by_position = lambda slots, items, session_id: [items[i] if i < len(items) else None for i in range(len(slots))]  # noqa: E731
         patches = {
             "nodes.select_repo_node.rank_repos": rank,
             "nodes.pocketflow_node.run_pocketflow": pocketflow,
             "nodes.research_node.run_research": lambda pf, repo, *, session_id: ResearchBrief(ideas=[brief], chosen=brief),
-            "nodes.planning_node.run_planning": lambda b, pf, *, sources=None, session_id: outline,
+            "nodes.planning_node.run_planning": lambda b, pf, *, sources=None, session_id, **kw: outline,
             "nodes.writing_node.run_writing": writing,
             "nodes.writing_node.revise": revise,
             "nodes.critic_node.run_critic": critic,
@@ -106,6 +108,9 @@ class Harness:
             "nodes.reflect_node.score": lambda d, session_id=None: self.engagements.pop(0) if len(self.engagements) > 1 else self.engagements[0],
             "nodes.fact_check_node.check_and_fix": lambda d, src, session_id=None, revise=None: self.facts(d, src),
             "nodes.media_node.find_media": lambda q, **k: [photo],
+            "nodes.media_node.make_queries": lambda state, md, request="": ["flow"],
+            "nodes.media_node.pick_for_slots": by_position,
+            "nodes.human_review_node.route_feedback": lambda text, *, session_id=None: keyword_route(text),
             "nodes.seo_node.run_seo_optimize": lambda d, r, o, *, session_id: d,
             "nodes.human_review_node.create_preview": lambda d, s, m, t, *, token: f"https://gist.test/{t}/v{d.version}",
             "nodes.publish_node.post_devto": lambda d, url, *, api_key, published=False: self.devto.append((url, published)) or "https://dev.to/x",
@@ -515,7 +520,7 @@ def test_web_research_failure_ends_with_message(h, monkeypatch):
 def test_reflect_routes_back_to_planning_then_accepts(h, monkeypatch):
     plans = []
     orig = h.outline_fn
-    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, sources=None, session_id: plans.append(1) or orig)
+    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, sources=None, session_id, **kw: plans.append(1) or orig)
     h.reflections = [Reflection(critique_valid=True, route="planning", new_issues=["restructure"]),
                      Reflection(critique_valid=True, route="accept")]
     res = h.start(repo_hint="https://github.com/octo/delta")
@@ -545,24 +550,27 @@ def _state(md, outline_q=("flow",)):
 
 
 KINDS3 = [
-    MediaItem(kind="meme", url="https://i.imgflip.com/m.jpg", alt="m"),
-    MediaItem(kind="gif", url="https://media.giphy.com/g.gif", alt="g"),
     MediaItem(kind="photo", url="https://api.openverse.org/v1/images/1/thumb/", alt="p"),
+    MediaItem(kind="gif", url="https://media.giphy.com/g.gif", alt="g"),
     MediaItem(kind="photo", url="https://api.openverse.org/v1/images/2/thumb/", alt="p2"),
 ]
 
 
-def test_media_auto_inserts_one_of_each_under_h2s(monkeypatch):
+def _by_position(monkeypatch):
+    monkeypatch.setattr("nodes.media_node.make_queries", lambda state, md, request="": ["k"])
+    monkeypatch.setattr("nodes.media_node.pick_for_slots", lambda slots, items, sid: [items[i] if i < len(items) else None for i in range(len(slots))])
+
+
+def test_media_auto_inserts_pictures_under_h2s(monkeypatch):
     from nodes.media_node import media_node
 
+    _by_position(monkeypatch)
     monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
     md = "".join(f"## H{i}\n\ntext {i}\n\n" for i in range(5))
-    out = media_node(_state(md), {})
-    new = out["draft"].markdown
-    assert "{{" not in new and [m.kind for m in out["media"]] == ["photo", "gif", "meme"]
-    assert out["draft"].hero_image.endswith("images/1/thumb/") and "images/1/" not in new  # hero not repeated in body
+    new = media_node(_state(md), {})["draft"].markdown
+    assert "{{" not in new and "images/1/" not in new  # first photo is the cover, not repeated in the body
     assert new.index("## H2") < new.index("giphy") < new.index("## H3")  # middle
-    assert new.index("## H3") < new.index("imgflip") < new.index("## H4")  # last-but-one
+    assert new.index("## H3") < new.index("images/2/") < new.index("## H4")  # last-but-one
 
 
 def test_media_no_unresolved_placeholders_even_without_items(monkeypatch):
@@ -576,10 +584,11 @@ def test_media_no_unresolved_placeholders_even_without_items(monkeypatch):
 def test_media_hero_is_photo_then_gif_never_diagram(monkeypatch):
     from nodes.media_node import media_node, pick_hero
 
-    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
+    _by_position(monkeypatch)
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: [KINDS3[0], KINDS3[2]])
     out = media_node(_state("## A\n\ntext\n\n## B\n\ntext\n"), {})
     assert out["draft"].hero_image == "https://api.openverse.org/v1/images/1/thumb/"
-    assert pick_hero({}, [KINDS3[0], KINDS3[1]]) == (KINDS3[1].url, "")
+    assert pick_hero({}, [KINDS3[1]]) == (KINDS3[1].url, "")
     assert pick_hero({}, [MediaItem(kind="diagram", url="https://mermaid.ink/img/x")]) == ("", "")
 
 
@@ -679,7 +688,7 @@ def test_serve_message_routing(h, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_cover(monkeypatch):
-    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("", ""))
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None, **kw: ("", ""))
 
 
 def test_engagement_passed_to_reflect_and_in_review_message(h):
@@ -701,11 +710,11 @@ def test_hero_from_cover_tool_with_credit_else_fallback(monkeypatch):
     from nodes.media_node import media_node
 
     monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(KINDS3))
-    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("https://images.unsplash.com/p", "Photo by A on Unsplash"))
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None, **kw: ("https://images.unsplash.com/p", "Photo by A on Unsplash"))
     out = media_node(_state("Intro para.\n\n## A\n\ntext\n"), {})
     assert out["draft"].hero_image == "https://images.unsplash.com/p"
     assert out["draft"].markdown.startswith("Intro para.\n\n*Photo by A on Unsplash*\n\n## A")
-    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: ("https://image.pollinations.ai/x", ""))
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None, **kw: ("https://image.pollinations.ai/x", ""))
     out = media_node(_state("Intro para.\n\n## A\n\ntext\n"), {})
     assert out["draft"].hero_image == "https://image.pollinations.ai/x" and "*Photo" not in out["draft"].markdown
 
@@ -748,7 +757,7 @@ def test_media_never_repeats_an_image_or_the_hero(monkeypatch):
     assert dedupe_images(md).count(u) == 1 and dedupe_images(md).count("*Ann*") == 1
     assert dedupe_images(md, u).count(u) == 0
     monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: [MediaItem(kind="photo", url=u, alt="p")])
-    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None: (u, "c"))
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None, **kw: (u, "c"))
     out = media_node(_state(md), {})["draft"]
     assert out.hero_image == u and out.markdown.count(u) == 0
 
@@ -892,3 +901,89 @@ def test_seo_changes_are_rechecked(h, monkeypatch):
     monkeypatch.setattr("nodes.seo_node.recheck", lambda a, b, src, session_id=None: seen.append((a.title, b.title)) or a)
     h.to_review()
     assert seen and seen[0][1] == "100x faster" and h.state()["draft"].title == "Sample Flows"
+
+
+# ---- owner feedback: pictures only, topic change, text and media ----
+PY_MD = (
+    "Python reads your file top to bottom.\n\n"
+    "## How Python runs a script\n\n![x]({{media:0}})\n\nIt compiles the source to bytecode first.\n\n"
+    "## Getting started with Python\n\n![x]({{media:1}})\n\nInstall it, then open a terminal.\n\n"
+    "## Your first program\n\n![x]({{media:2}})\n\nPrint one line and run it.\n\n"
+    "## Conclusion\n\nTry it today."
+)
+POOL = [MediaItem(kind="photo", url=f"https://api.openverse.org/v1/images/p{i}/thumb/", alt=f"python snake {i}", credit="Ann", license="CC0")
+        for i in range(9)]
+OWNER = "the pictures are not relevant make sure the pictures are relevant"
+
+
+def _python_post(h, monkeypatch):
+    from nodes.media_node import strip_pictures  # noqa: F401
+
+    monkeypatch.setattr("nodes.writing_node.run_writing", lambda *a, **k: h.writes.append({"previous": k.get("previous")}) or Draft(
+        title="How Python works", slug="how-python-works", markdown=PY_MD, meta_description="m", tags=["a"]))
+    monkeypatch.setattr("nodes.media_node.find_media", lambda q, **k: list(POOL))
+    monkeypatch.setattr("nodes.media_node.cover_tool.pick_cover", lambda t, k, seed=None, **kw: (f"https://image.pollinations.ai/prompt/x?seed={seed}", ""))
+    h.start(repo_hint="https://github.com/octo/delta")
+    return h.state()["draft"]
+
+
+def test_picture_feedback_changes_every_picture_and_cover_but_not_the_prose(h, monkeypatch):
+    from nodes.media_node import image_urls, strip_pictures
+
+    v1 = _python_post(h, monkeypatch)
+    assert len(image_urls(v1.markdown)) == 3 and v1.hero_image
+    writes = len(h.writes)
+    res = h.reply("changes: " + OWNER)
+    v2 = h.state()["draft"]
+    assert len(h.writes) == writes and h.critic_calls == 1  # the writer never ran
+    assert _kind(res) == "review" and v2.version == v1.version + 1
+    assert strip_pictures(v2.markdown) == strip_pictures(v1.markdown)  # prose byte-identical
+    assert len(image_urls(v2.markdown)) == 3
+    assert not image_urls(v2.markdown) & image_urls(v1.markdown) and v2.hero_image != v1.hero_image
+    h.reply("changes: different photos")
+    v3 = h.state()["draft"]
+    assert not image_urls(v3.markdown) & (image_urls(v1.markdown) | image_urls(v2.markdown))
+    assert v3.hero_image not in {v1.hero_image, v2.hero_image} and len(h.writes) == writes
+    assert strip_pictures(v3.markdown) == strip_pictures(v1.markdown)
+    assert h.state()["critic_rounds"] == 0 and h.state()["review"] is None
+
+
+def test_picture_feedback_skips_the_seo_text_rewrite(h, monkeypatch):
+    called = []
+    monkeypatch.setattr("nodes.seo_node.run_seo_optimize", lambda d, r, o, *, session_id: called.append(1) or d)
+    _python_post(h, monkeypatch)
+    called.clear()
+    h.reply("changes: " + OWNER)
+    assert not called
+
+
+def test_topic_feedback_goes_to_planning_with_the_owners_words(h, monkeypatch):
+    plans = []
+    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, sources=None, session_id, **kw: plans.append(kw) or h.outline_fn)
+    _python_post(h, monkeypatch)
+    plans.clear()
+    ask = "write about how python works and how to get started with python not about python interpreters"
+    res = h.reply("changes: " + ask)
+    assert len(plans) == 1 and ask in plans[0]["direction"] and _kind(res) == "review"
+    assert h.writes[-1]["previous"] is None  # a new subject is not an edit of the old text
+
+
+def test_text_feedback_goes_to_writing_and_keeps_pictures_search(h, monkeypatch):
+    plans = []
+    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, sources=None, session_id, **kw: plans.append(1) or h.outline_fn)
+    _python_post(h, monkeypatch)
+    plans.clear()
+    n = len(h.writes)
+    h.reply("changes: make the intro shorter")
+    assert len(h.writes) == n + 1 and not plans
+
+
+def test_text_and_media_feedback_rewrites_then_searches_other_pictures(h, monkeypatch):
+    from nodes.media_node import image_urls
+
+    v1 = _python_post(h, monkeypatch)
+    n = len(h.writes)
+    h.reply("changes: shorten it and change the cover")
+    v2 = h.state()["draft"]
+    assert len(h.writes) == n + 1 and v2.hero_image != v1.hero_image
+    assert not image_urls(v2.markdown) & image_urls(v1.markdown)

@@ -3,7 +3,8 @@
 intake -> (repo) select_repo -> pocketflow -> research -+
        -> (topic) web_research -------------------------+-> planning -> writing -> critic -> reflect
 reflect -> research | planning | writing (max 3 rounds) | accept -> fact_check -> media -> seo -> review -> publish.
-seo without images -> media once. redo_media (published post) enters at media and ends in an in-place update.
+seo without images -> media once. Owner changes are routed by what they ask for: pictures only -> media -> seo (the
+text is not touched), new subject -> (web_research ->) planning, wording -> writing, both -> writing then fresh media. redo_media (published post) enters at media and ends in an in-place update.
 
 interrupt() points: choose_repo (no repo hint) and human_review. State is checkpointed (SQLite), so a run
 survives restarts: `resume_pipeline(thread_id, reply)` continues where it paused.
@@ -21,6 +22,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from agents.tools.whatsapp_tool import Reply, parse_reply
+from agents.utils.store import get_store
+from agents.variety import backfill
 from nodes._common import FlowState, runs_dir
 from nodes.critic_node import critic_node
 from nodes.fact_check_node import fact_check_node
@@ -77,10 +80,12 @@ def build_graph(checkpointer=None):
     g.add_conditional_edges("seo", lambda s: END if _failed(s) else after_seo(s), ["media", "review_save", END])
     g.add_conditional_edges(
         "human_review", lambda s: END if _failed(s) else {"end": END}.get(after_review(s), after_review(s)),
-        ["publish", "writing", "media", END],
+        ["publish", "writing", "media", "planning", "web_research", END],
     )
     g.add_conditional_edges("publish", lambda s: "human_review" if s.get("status") == "awaiting_review" else END,
                             ["human_review", END])
+    if checkpointer is not None:  # first start on an old install: learn which pictures earlier posts used
+        backfill(get_store(), checkpointer)
     return g.compile(checkpointer=checkpointer)
 
 

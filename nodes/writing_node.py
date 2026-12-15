@@ -32,17 +32,21 @@ def _feedback(state: BlogState) -> str | None:
 @llm_guard
 def writing_node(state: BlogState, config) -> dict:
     prev, rf = state.get("draft"), state.get("reflection")
+    route = state.get("feedback_route")
+    new_topic = bool(route and route.target == "topic")
     edit = prev and rf and rf.route == "writing" and not state.get("review") and (notes := _notes(state))
     if edit:  # same plan, same facts: fix the problems, keep the rest
         draft = revise(prev, notes, sources=real_sources(state, config), session_id=sid(state))
     else:
         draft = run_writing(
-            state["outline"], state["pocketflow"], feedback=_feedback(state), previous=prev, session_id=sid(state),
+            state["outline"], state["pocketflow"], feedback=_feedback(state), previous=None if new_topic else prev, session_id=sid(state), style=state.get("style"),
             sources=real_sources(state, config), repo_url=repo.url if (repo := state.get("repo")) else "",
         )
     draft = draft.model_copy(update={"version": prev.version + 1 if prev else 1})
     say(config, f"✍️ Draft v{draft.version} {'edited' if edit else 'written'} ({len(draft.markdown.split())} words), critic reviewing next")
-    out = {"draft": draft, "status": "writing", "critique": None, "review": None, "reflection": None}
+    out = {"draft": draft, "status": "writing", "critique": None, "review": None, "reflection": None, "feedback_route": None}
+    if route and route.target in ("topic", "text_and_media"):  # new subject or pictures asked for: search again, other pictures
+        out |= {"media": None, "media_attempt": state.get("media_attempt", 0) + 1}
     if state.get("review"):  # new owner round: critic and reflection get a fresh budget
         out["critic_rounds"] = 0
         if state["review"].action == "changes" and state["review"].feedback:

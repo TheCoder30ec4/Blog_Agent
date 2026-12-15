@@ -9,19 +9,26 @@ ReviewDecision.feedback and publish_node refuses unless N == state.draft.version
 
 from __future__ import annotations
 
+import logging
 import re
+import sqlite3
 
 import httpx
 from langgraph.types import interrupt
 
+from agents.feedback import route_feedback
 from agents.tools.preview_tool import create_preview
 from agents.tools.website_mcp import ToolNotAllowed
 from agents.tools.whatsapp_tool import parse_reply
 from agents.utils.settings import get_settings
-from contracts import BlogState, ReviewDecision
+from agents.utils.store import get_store
+from contracts import BlogState, FeedbackRoute, ReviewDecision, Source
 
 from ._common import engagement_line, fail, say, sid, website
 from .fact_check_node import fact_line
+from .media_node import image_urls
+
+log = logging.getLogger(__name__)
 
 _SITE_ERRORS = (RuntimeError, ValueError, ToolNotAllowed, httpx.HTTPError)
 _APPROVED = re.compile(r"approved draft v(\d+)")
@@ -30,6 +37,10 @@ _APPROVED = re.compile(r"approved draft v(\d+)")
 def approved_version(rv: ReviewDecision | None) -> int | None:
     m = _APPROVED.fullmatch(rv.feedback) if rv and rv.action == "approve" else None
     return int(m.group(1)) if m else None
+
+
+def _topic_path(state: BlogState) -> bool:
+    return bool((src := state.get("source")) and src.kind == "topic")
 
 
 def review_save_node(state: BlogState, config) -> dict:
@@ -50,8 +61,26 @@ def review_save_node(state: BlogState, config) -> dict:
     return {"site_draft_id": bid, "status": "draft_saved"}
 
 
+def record_variety(state: BlogState) -> None:
+    """Remember the pictures and style of the draft the owner is about to see. Never fails the run."""
+    d, rid = state["draft"], sid(state)
+    kinds = {m.url: m for m in state.get("media", [])}
+    try:
+        store = get_store()
+        for url in image_urls(d.markdown):
+            m = kinds.get(url)
+            store.use_media(rid, url, m.kind if m else "photo", m.template if m else "")
+        if d.hero_image:
+            store.use_media(rid, d.hero_image, "cover")
+        if style := state.get("style"):
+            store.use_style(rid, style)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error) as e:
+        log.warning("variety history not saved: %s", type(e).__name__)
+
+
 def review_prepare_node(state: BlogState, config) -> dict:
     d, seo = state["draft"], state["seo"]
+    record_variety(state)
     preview = create_preview(d, seo, state.get("media", []), sid(state), token=get_settings().github_token or None)
     crit, eng = state.get("critique"), state.get("engagement")
     say(
@@ -86,10 +115,21 @@ def human_review_node(state: BlogState, config) -> dict:
     if r.action == "approve":
         say(config, f"✅ Draft v{ver} approved, publishing…")
         return {"review": ReviewDecision(action="approve", feedback=f"approved draft v{ver}"), "status": "reviewed"}
-    say(config, "🔁 Revising with your feedback…")
-    return {"review": ReviewDecision(action="changes", feedback=r.text), "status": "reviewed"}
+    # redo-media: the post is live, so any feedback can only be about the pictures
+    route = FeedbackRoute(target="media", media_request=r.text[:300]) if state.get("redo_media") else route_feedback(r.text, session_id=sid(state))
+    say(config, {"media": "🔁 Changing only the pictures…", "topic": "🔁 New direction, planning again…"}.get(route.target, "🔁 Revising with your feedback…"))
+    out: dict = {"review": ReviewDecision(action="changes", feedback=r.text), "feedback_route": route, "status": "reviewed"}
+    if route.target == "topic" and _topic_path(state):  # topic path: the old pages do not fit the new subject
+        out |= {"source": Source(kind="topic", text=route.topic or r.text[:300]), "web_research": None}
+    return out
 
 
 def after_review(state: BlogState) -> str:
-    redo = "media" if state.get("redo_media") else "writing"  # redo-media: changes = re-roll the media
-    return {"approve": "publish", "changes": redo}.get(state["review"].action, "end")
+    if state["review"].action != "changes":
+        return {"approve": "publish"}.get(state["review"].action, "end")
+    route = state.get("feedback_route")
+    if state.get("redo_media") or (route and route.target == "media"):
+        return "media"
+    if route and route.target == "topic":
+        return "web_research" if _topic_path(state) else "planning"
+    return "writing"
