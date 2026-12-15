@@ -65,6 +65,23 @@ uv run python main.py resume THREAD "approve"  # continue a paused thread
 uv run pytest -q -m 'not live'                 # offline tests
 ```
 
+## WhatsApp commands and dashboard
+
+Send these from the owner number (`serve` mode):
+
+- `new <github url | link | topic>`: full run (blog, LinkedIn, X), ends with your approval.
+- `post <github url | link | topic>`: LinkedIn and X only.
+- `post my work`: post about your recent work.
+- `approve`, `changes: <what to change>`, `stop`: answer a preview.
+- `retry x` or `retry linkedin`: retry a failed social post.
+- `redo-media <thread>`, `status`, `1`, `2`, `3` (repo choice).
+
+The dashboard (same process, port `DASHBOARD_PORT`, default 8080) has chat, runs, posts, logs, browser and health tabs. It needs `DASHBOARD_PASSWORD` (16+ characters). The Health tab shows the WhatsApp QR code.
+
+## Deploy
+
+Docker: `compose.yaml` builds one service with a `/data` volume. Coolify deploys it from the public repo with the Docker Compose build pack. Step by step, with every variable: [docs/COOLIFY.md](docs/COOLIFY.md).
+
 ## Topic mode
 
 Send `new <link or topic>` on WhatsApp (or `run --topic ...`):
