@@ -1,0 +1,61 @@
+# MarketMe agent + dashboard. One service, one volume. No secret values in this file:
+# every value comes from the environment (Coolify sets them, or a local .env next to this file).
+# Port 8080 is exposed to Coolify's proxy only. For a local test, see docs/COOLIFY.md.
+name: marketme
+
+services:
+  marketme:
+    build: .
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    mem_limit: 1g
+    expose: ["${DASHBOARD_PORT:-8080}"]
+    volumes: [marketme_data:/data]
+    environment:
+      # Fixed for the container; not configurable.
+      BLOG_AGENT_RUNS_DIR: /data
+      DASHBOARD_HOST: 0.0.0.0
+      DASHBOARD_PORT: ${DASHBOARD_PORT:-8080}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:?set DASHBOARD_PASSWORD (16+ characters)}
+      # LLM gateway (OpenAI-compatible)
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+      CF_ACCESS_CLIENT_ID: ${CF_ACCESS_CLIENT_ID:-}
+      CF_ACCESS_CLIENT_SECRET: ${CF_ACCESS_CLIENT_SECRET:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      WEBSITE_MCP_URL: ${WEBSITE_MCP_URL:-}
+      WEBSITE_MCP_API_TOKEN: ${WEBSITE_MCP_API_TOKEN:-}
+      SITE_BASE_URL: ${SITE_BASE_URL:-}
+      WHATSAPP_OWNER_NUMBER: ${WHATSAPP_OWNER_NUMBER:-}
+      DEVTO_API_KEY: ${DEVTO_API_KEY:-}
+      HASHNODE_TOKEN: ${HASHNODE_TOKEN:-}
+      HASHNODE_PUBLICATION_ID: ${HASHNODE_PUBLICATION_ID:-}
+      GIPHY_API_KEY: ${GIPHY_API_KEY:-}
+      IMGFLIP_USER: ${IMGFLIP_USER:-}
+      IMGFLIP_PASS: ${IMGFLIP_PASS:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-}
+      GROQ_FALLBACK_MODEL: ${GROQ_FALLBACK_MODEL:-}
+      IMGFLIP_API_KEY: ${IMGFLIP_API_KEY:-}
+      UNSPLASH_ACCESS_KEY: ${UNSPLASH_ACCESS_KEY:-}
+      BROWSER_MCP_URL: ${BROWSER_MCP_URL:-}
+      BROWSER_MCP_API_KEY: ${BROWSER_MCP_API_KEY:-}
+      BROWSER_CF_ACCESS_CLIENT_ID: ${BROWSER_CF_ACCESS_CLIENT_ID:-}
+      BROWSER_CF_ACCESS_CLIENT_SECRET: ${BROWSER_CF_ACCESS_CLIENT_SECRET:-}
+      RESEARCH_SITES: ${RESEARCH_SITES:-}
+      MIROFISH_URL: ${MIROFISH_URL:-}
+      MIROFISH_BAR: ${MIROFISH_BAR:-}
+      MIROFISH_AGENTS: ${MIROFISH_AGENTS:-}
+      MIROFISH_ROUNDS: ${MIROFISH_ROUNDS:-}
+      MIROFISH_TIMEOUT_S: ${MIROFISH_TIMEOUT_S:-}
+      DASHBOARD_PUBLIC_URL: ${DASHBOARD_PUBLIC_URL:-}
+      X_HANDLE: ${X_HANDLE:-}
+      LINKEDIN_PROFILE_URL: ${LINKEDIN_PROFILE_URL:-}
+      APP_NAME: ${APP_NAME:-}
+
+volumes:
+  marketme_data:
