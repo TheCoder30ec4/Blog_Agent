@@ -211,3 +211,56 @@ def test_compose_config_validates():
     r = subprocess.run(["docker", "compose", "-f", str(ENV / "compose.yaml"), "config", "-q"],
                        env={k: v for k, v in env.items() if k == "PATH"}, capture_output=True, text=True, timeout=60)
     assert r.returncode != 0  # required secrets are enforced
+
+
+def _sc(monkeypatch, **kw):
+    monkeypatch.setattr(mf, "invoke_json", lambda *a, **k: (_ for _ in ()).throw(RuntimeError()))
+    return mf.score(mf.Raw(**kw), 10)
+
+
+def test_hostility_never_raises_score(monkeypatch):
+    assert _sc(monkeypatch, dislikes=10, engaged=10) == 0
+    assert _sc(monkeypatch, dislikes=6, comments=6, engaged=12, reactions=["terrible scam"] * 6) == 0
+    base = dict(likes=4, comments=2, engaged=6, reactions=["great", "useful"])
+    s0 = _sc(monkeypatch, **base)
+    assert _sc(monkeypatch, **{**base, "dislikes": 1, "engaged": 7}) <= s0
+    assert _sc(monkeypatch, **{**base, "comments": 3, "engaged": 7, "reactions": ["great", "useful", "scam spam"]}) <= s0
+    assert _sc(monkeypatch, **{**base, "likes": 5, "engaged": 7}) >= s0
+    assert _sc(monkeypatch, reposts=4, engaged=4) > 0 and _sc(monkeypatch, likes=6, engaged=6) > 0
+
+
+def test_sentiment_call_bounded_by_time_left(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mf, "invoke_json", lambda *a, **k: calls.append(1))
+    raw = mf.Raw(comments=1, engaged=1, reactions=["great"])
+    assert mf.score(raw, 10, left=5) > 0 and not calls  # too little time: lexicon only
+    import time
+    monkeypatch.setattr(mf, "invoke_json", lambda *a, **k: time.sleep(5))
+    t = time.monotonic()
+    monkeypatch.setattr(mf.cf, "ThreadPoolExecutor", lambda max_workers: _Quick())
+    mf.score(raw, 10, left=60)
+    assert time.monotonic() - t < 2
+
+
+class _Quick:
+    def submit(self, fn, *a):
+        class F:
+            def result(self, timeout):
+                raise TimeoutError
+
+        return F()
+
+    def shutdown(self, **k):
+        pass
+
+
+def test_unexpected_error_after_start_stops_sim(fake):
+    fake.run = iter([])  # next() raises StopIteration after start
+    r = sim()
+    assert r.status == "failed" and r.note.startswith("unexpected")
+    assert "/api/simulation/stop" in fake.paths()
+
+
+def test_scrub_masks_any_absolute_path():
+    out = mf._scrub("boom at /srv/app/handler.js and /etc/passwd, see http://h/x")
+    assert "/srv" not in out and "/etc" not in out and out.count("<path>") == 2 and "http://h/x" in out

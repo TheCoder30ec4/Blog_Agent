@@ -7,17 +7,19 @@ All MiroFish text (posts, comments) is untrusted data.
 Lifecycle: ontology/generate (seed) -> graph build + poll -> simulation create -> prepare (+poll) -> config check
 (the post must appear verbatim) -> start -> run-status poll -> actions (fallback: posts + comments) -> score.
 
-Score, absolute 0-100 (nothing to rank against):
-    E = min(1, engaged_share / 0.6)           engaged agents / audience; 60% engaged counts as full
-    S = (net + 1) / 2                         net = (pos - neg) / (pos + neg) over likes/dislikes and the reactions
-                                              (LLM classified, keyword lexicon as fallback); 0.5 when nothing is signed
-    D = min(1, (comments + quotes) / agents)  one discussion item per agent counts as full
-    score = round(100 * (0.5 * E + 0.3 * S * min(1, 2 * E) + 0.2 * D))
-No engagement at all gives 0. passed = score >= MIROFISH_BAR.
+Score, absolute 0-100 (nothing to rank against). Signed events: pos = likes + reposts + positive reactions,
+neg = dislikes + negative reactions, neu = neutral reactions (reactions: LLM classified, keyword lexicon as fallback).
+    E = min(1, (pos + 0.5 * neu) / agents / 0.6)   positive engagement; 60% of the audience counts as full
+    D = min(1, (pos_reactions + neu) / agents)     non-hostile discussion; one per agent counts as full
+    P = (pos + 0.5 * neu) / (pos + neu + neg)      sentiment gate, 1 when there are no events
+    score = round(100 * P * (0.7 * E + 0.3 * D))
+No engagement gives 0; all-negative gives 0; a dislike or hostile comment never raises the score; a like or repost
+(with no comment) still counts. passed = score >= MIROFISH_BAR. The sentiment LLM call is bounded by the time left.
 """
 
 from __future__ import annotations
 
+import concurrent.futures as cf
 import contextvars
 import json
 import re
@@ -73,7 +75,7 @@ class Unreachable(MiroFishError):
 def _scrub(msg: object) -> str:
     """One short line: no traceback, no source paths, no secrets."""
     lines = str(msg or "").split("Traceback")[0].strip().splitlines()
-    line = re.sub(r'(?:/[\w.\-]+)+\.py(?:", line \d+|, line \d+)?', "<path>", lines[0] if lines else "")
+    line = re.sub(r'(?<![\w/:.])/[\w.\-]+(?:/[\w.\-]+)*(?:", line \d+|, line \d+)?', "<path>", lines[0] if lines else "")
     return redact(line)[:200] or "unknown error"
 
 
@@ -286,17 +288,32 @@ def _signs(reactions: list[str]) -> list[int]:
     return [_lexicon(r) for r in reactions]
 
 
-def score(raw: Raw, agents: int) -> int:
-    """Absolute 0-100, weights in the module docstring."""
-    if agents <= 0 or (raw.engaged == 0 and raw.likes + raw.dislikes + raw.reposts + raw.comments == 0):
+def _signs_within(reactions: list[str], left: float) -> list[int]:
+    """_signs, bounded by `left` seconds (call_llm has no timeout): lexicon when little or no time is left."""
+    if left < 30:
+        return [_lexicon(r) for r in reactions]
+    ex = cf.ThreadPoolExecutor(max_workers=1)
+    try:
+        return ex.submit(_signs, reactions).result(timeout=left)
+    except Exception:  # noqa: BLE001  timeout or worker failure
+        return [_lexicon(r) for r in reactions]
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+
+
+def score(raw: Raw, agents: int, left: float = 600) -> int:
+    """Absolute 0-100, formula in the module docstring."""
+    if agents <= 0:
         return 0
-    signs = _signs(raw.reactions)
-    pos = raw.likes + signs.count(1)
+    signs = _signs_within(raw.reactions, left) if raw.reactions else []
+    pos = raw.likes + raw.reposts + signs.count(1)
     neg = raw.dislikes + signs.count(-1)
-    sent = (((pos - neg) / (pos + neg)) + 1) / 2 if pos + neg else 0.5
-    e = min(1.0, raw.engaged / agents / 0.6)
-    d = min(1.0, raw.comments / agents)
-    return max(0, min(100, round(100 * (0.5 * e + 0.3 * sent * min(1.0, 2 * e) + 0.2 * d))))
+    neu = signs.count(0)
+    good = pos + 0.5 * neu
+    e = min(1.0, good / agents / 0.6)
+    d = min(1.0, (signs.count(1) + neu) / agents)
+    p = good / (pos + neu + neg) if pos + neu + neg else 1.0
+    return max(0, min(100, round(100 * p * (0.7 * e + 0.3 * d))))
 
 
 # ---------------------------------------------------------------- lifecycle
@@ -385,19 +402,21 @@ def simulate(text: str, *, network: Network, background: str = "", run_id: str =
         try:
             raw, audience = _run(post, background, platform, s.mirofish_agents, rounds, deadline, started)
         except Timeout as e:  # the sim may still be running: stop it
-            report.note = _scrub(e)
+            report.note = redact(str(e))[:200]
             if started:
                 _stop_best_effort(started[0])
         except Unreachable as e:
-            report.note = _scrub(e)
+            report.note = redact(str(e))[:200]
             if "start" in started:
                 _stop_best_effort(started[0])
         except MiroFishError as e:
-            report.note = _scrub(e)
+            report.note = redact(str(e))[:200]
         except Exception as e:  # noqa: BLE001  never leak details of unexpected errors
             report.note = f"unexpected {type(e).__name__}"
+            if "start" in started:
+                _stop_best_effort(started[0])
         else:
-            sc = score(raw, audience)
+            sc = score(raw, audience, deadline - _now())
             report = SimReport(
                 network=network, status="done", score=sc, passed=sc >= s.mirofish_bar, agents=audience, rounds=rounds,
                 likes=raw.likes, dislikes=raw.dislikes, reposts=raw.reposts, comments=raw.comments, engaged=raw.engaged,
