@@ -1,7 +1,7 @@
 OPENING HOOK (condensed from the copywriting-hooks skill). The first sentence must make the reader want the second.
 Pick ONE pattern for the intro:
-- Scene: drop into a specific moment ("At 2 a.m. my search returned the wrong document.").
-- Surprising number: a real figure from the facts ("The index took 40 minutes. It should take 4.").
+- Scene: drop into a specific moment ("Picture it: 2 a.m., and your search returns the wrong document."). Always clearly imagined, never "I" or "we".
+- Surprising number: a figure copied from the provided text. Skip this pattern if there is none.
 - Contrarian: say what most people believe, then break it, briefly.
 - Open gap: pose something unresolved that the post will close.
 - Direct problem: name the pain the reader has right now.

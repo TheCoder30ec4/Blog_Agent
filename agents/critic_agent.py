@@ -122,10 +122,10 @@ def run_seo_optimize(draft: Draft, report: SeoReport, outline: Outline, *, sessi
     if "H2" in names or "heading" in names:
         for h in fix.headings:
             old, new = h.get("old", "").strip(), h.get("new", "").strip()
-            if old in h2 and new:
+            if old in h2 and new and old != "Links & Resources":  # the footer is found again by this heading
                 md = md.replace(f"## {old}", f"## {new}", 1)
     if "first 100" in names and fix.intro_sentence.strip():
-        md = fix.intro_sentence.strip() + " " + md
+        md = fix.intro_sentence.strip() + ("\n\n" if md.lstrip().startswith(("#", "!", "```")) else " ") + md
     if "alt" in names:  # deterministic: empty alt -> nearest heading text
         md = re.sub(r"!\[\s*\]\(", f"![{outline.keyword}](", md)
     return draft.model_copy(update={"title": title, "meta_description": meta, "markdown": md})

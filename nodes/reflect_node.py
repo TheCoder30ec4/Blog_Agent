@@ -52,7 +52,7 @@ def reflect_node(state: BlogState, config) -> dict:
     say(config, f"📊 {engagement_line(e)}" + (" — rewriting" if r.route != "accept" else ""))
     say(config, f"🪞 Reflection {n}/{MAX_REFLECTION_ROUNDS}: {r.route}")
     out = {"reflection": r, "engagement": e, "reflection_rounds": n, "status": "reflect"}
-    if r.route == "accept" or n >= MAX_REFLECTION_ROUNDS:  # heading to media
+    if r.route == "accept" or n >= MAX_REFLECTION_ROUNDS:  # heading to fact check and media
         if trimmed := trim_if_long(state, config, e):
             out["draft"] = trimmed
     return out
@@ -61,7 +61,7 @@ def reflect_node(state: BlogState, config) -> dict:
 def after_reflect(state: BlogState) -> str:
     r = state.get("reflection")
     if r is None or r.route == "accept" or state.get("reflection_rounds", 0) >= MAX_REFLECTION_ROUNDS:
-        return "media"
+        return "fact_check"
     if r.route == "research":
         return "web_research" if state.get("web_research") else "research"
     return r.route

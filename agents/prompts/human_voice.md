@@ -7,8 +7,8 @@ Also avoid:
 - Generic upbeat endings ("The future is bright"). End on a concrete next step or a small honest admission.
 - Bold or emoji as decoration. Chatbot residue ("Certainly!", "I hope this helps").
 Do:
-- Use contractions (I'm, don't, it's). First person: "I tried", "I got stuck".
-- Use specific numbers, names and one small concrete anecdote instead of "many" or "various".
+- Use contractions (I'm, don't, it's). First person is for opinions ("I like this part"), never for events that did not happen.
+- Use specific names and numbers from the provided text instead of "many" or "various". No number in the text? Then write none. A small scene is fine if it is clearly imagined.
 - Vary sentence length. Some paragraphs are one sentence. Short is fine.
 - Say "is" and "has" instead of "serves as" or "boasts".
 - Start sentences differently. Active voice.

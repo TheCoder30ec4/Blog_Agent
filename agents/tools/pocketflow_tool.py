@@ -127,16 +127,20 @@ def _chapter_title(text: str, path: Path) -> str:
     return m.group(1) if m else path.stem
 
 
+# PocketFlow signs every file with a link to its own repo; writers took it for the project's link
+_ATTRIBUTION = re.compile(r"(?im)^(?:---\s*\n+)?.*github\.com/The-Pocket/Tutorial-Codebase-Knowledge.*$")
+
+
 def load_pocketflow_output(dir: Path) -> PocketFlowResult:
     """Parse index.md + NN_*.md chapters from one PocketFlow project dir."""
     d = Path(dir)
     index_path = d / "index.md"
     if not index_path.is_file():
         raise FileNotFoundError(f"no index.md in {d}")
-    index_md = index_path.read_text(encoding="utf-8")
+    index_md = _ATTRIBUTION.sub("", index_path.read_text(encoding="utf-8"))
     chapters = []
     for p in sorted(d.glob("[0-9][0-9]_*.md")):
-        text = p.read_text(encoding="utf-8")
+        text = _ATTRIBUTION.sub("", p.read_text(encoding="utf-8")).rstrip() + "\n"
         chapters.append(
             Chapter(
                 index=int(p.name[:2]),
