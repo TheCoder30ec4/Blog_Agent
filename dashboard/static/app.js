@@ -1,5 +1,5 @@
 "use strict";
-// All stored text goes through textContent; the only innerHTML is the server-sanitised post preview.
+// All stored text goes through textContent; the only HTML insertion is the server-sanitised post preview.
 (() => {
   const view = document.getElementById("view");
   const live = document.getElementById("live");

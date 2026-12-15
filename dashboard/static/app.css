@@ -27,6 +27,8 @@
   --t-md: 1rem;
   --t-lg: 1.125rem;
   --dur: 120ms;
+  --qr-bg: #ffffff;
+  --qr-fg: #000000;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -47,7 +49,7 @@
 html, body { overflow-x: clip; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: var(--t-md)/1.5 var(--font-body); min-height: 100dvh; }
-h1, h2, h3 { font-weight: 600; line-height: 1.25; margin: 0 0 var(--s2); overflow-wrap: break-word; min-width: 0; }
+h1, h2, h3 { font-weight: 600; line-height: 1.25; margin: 0 0 var(--s2); overflow-wrap: break-word; min-width: 0; text-wrap: balance; }
 h1 { font-size: 1.4rem; }
 h2 { font-size: var(--t-lg); margin-top: var(--s5); }
 h3 { font-size: var(--t-md); }
@@ -125,7 +127,7 @@ th { font-weight: 600; color: var(--ink-2); font-size: var(--t-sm); }
 .kv dt { color: var(--ink-2); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
 .qr { width: min(100%, 18rem); height: auto; display: block; }
-.qr-bg { fill: #fff; }
-.qr-fg { fill: #000; }
+.qr-bg { fill: var(--qr-bg); }
+.qr-fg { fill: var(--qr-fg); }
 
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }

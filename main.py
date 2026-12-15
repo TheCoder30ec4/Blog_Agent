@@ -137,10 +137,11 @@ def _tracked(graph, tid: str, source: str, channel):
 
     t = threading.Thread(target=poll, name="run-stage", daemon=True)
     t.start()
+    failed = False
     try:
         yield
     except BaseException:
-        store.upsert_run(tid, status="failed")
+        failed = True
         raise
     finally:
         stop.set()
@@ -149,6 +150,8 @@ def _tracked(graph, tid: str, source: str, channel):
             _sync_run(store, graph, tid)
         except Exception:  # noqa: BLE001
             pass
+        if failed:
+            store.upsert_run(tid, status="failed")
         if hasattr(channel, "run_id"):
             channel.run_id = ""
 
