@@ -142,7 +142,7 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
         for p in posts:
             if norm(str(p.get("text", ""))) == want:
                 return _finish(store, run_id, post, "posted", safe_url(p.get("link"), net))
-    if never_started or (said_no and posts is not None):  # a late profile refresh proves nothing otherwise
+    if never_started or (said_no and bool(posts)):  # a late profile refresh proves nothing otherwise
         store.release_publish(run_id, net)
         return _finish(store, run_id, post, "failed", note="the browser agent could not post; you can say retry")
     return _finish(store, run_id, post, "unconfirmed", note="could not confirm the post; please look at your profile")

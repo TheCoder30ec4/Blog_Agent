@@ -205,6 +205,11 @@ def _changes(state: BlogState, config, action: str, net: str, body: str, ap: dic
         say(config, {"media": "🔁 Changing only the pictures…", "topic": "🔁 New direction, planning again…"}.get(
             route.target, "🔁 Revising the blog with your feedback…"))
         out |= {"feedback_route": route, "shown": {k: x for k, x in (state.get("shown") or {}).items() if k != "blog"}}
+        if route.target == "topic":  # new direction: the posts are about the old subject
+            redo = {n: f"The post now has a new direction: {body}" for n in nets(state) if n in SOCIAL}
+            out["social_redo"] = redo
+            for n in redo:
+                ap.pop(n, None)
         if route.target == "topic" and state.get("source") and state["source"].kind == "topic":
             out["source"] = Source(kind="topic", text=route.topic or body[:300])
             out["web_research"] = None

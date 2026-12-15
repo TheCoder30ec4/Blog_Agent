@@ -65,7 +65,7 @@ def _failed(state: FlowState) -> bool:
 
 def _after_seo(s: FlowState) -> str:
     nxt = after_seo(s)
-    return "social" if nxt == "review_save" and has_social(s) and not s.get("redo_media") and not s.get("social") else nxt
+    return "social" if nxt == "review_save" and has_social(s) and not s.get("redo_media") else nxt
 
 
 def build_graph(checkpointer=None):

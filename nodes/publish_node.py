@@ -30,7 +30,7 @@ def publish_package(state: BlogState, config) -> dict:
     nets_, sk, ap = state.get("networks") or [], state.get("skipped") or [], state.get("approvals") or {}
     out: dict = {}
     lines: list[str] = []
-    blog_ok = True
+    blog_ok, live_url = True, ""
     if "blog" in nets_ and "blog" not in sk:
         if ap.get("blog") != state["draft"].version:  # only the exact approved draft goes out
             say(config, "⚠️ The blog approval does not match the current draft; nothing published.")
@@ -43,6 +43,7 @@ def publish_package(state: BlogState, config) -> dict:
                 return out
         res = out.get("publish")
         blog_ok = bool(res)
+        live_url = res.site_url.rstrip("/") if res else ""
         lines.append(f"Blog: {res.site_url}" if res else "Blog: failed, see the message above")
         expected = f"{get_settings().site_base_url.rstrip('/')}/blog/{state['draft'].slug}"
         if res and res.site_url.rstrip("/") != expected:
@@ -61,8 +62,9 @@ def publish_package(state: BlogState, config) -> dict:
     for p in state.get("social") or []:
         if p.network in sk or p.network in done or p.network not in nets_:
             continue
-        if not blog_ok and p.link and "blog" in nets_:
-            results.append(SocialResult(network=p.network, status="failed", note="the blog is not live, no dead link posted"))
+        if "blog" in nets_ and (not blog_ok or p.link.rstrip("/") != live_url):
+            why = "the blog is not live" if not blog_ok else "its link is not the published blog URL"
+            results.append(SocialResult(network=p.network, status="failed", note=f"{why}, no dead link posted; ask me to rewrite it"))
         else:
             say(config, f"📤 Posting to {LABEL[p.network]}…")
             results.append(publish_social(p, approved_version=ap.get(p.network), run_id=sid(state), store=store))

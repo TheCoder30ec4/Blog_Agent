@@ -487,3 +487,36 @@ def test_changes_for_a_skipped_network_brings_it_back(run):
     st_ = run.state()
     assert "x" not in st_["skipped"] and [p.version for p in st_["social"]] == [1, 2]
     assert ("x", "punchier") in run.writes_social
+
+
+def test_blog_change_that_moves_the_slug_relinks_and_voids_social_approval(run):
+    _full(run)
+    run.reply("approve x")
+    old = run.state()["social"][1].link
+    orig = run.state()["draft"]
+    run.writes_social.clear()
+    import nodes.social_node as sn
+
+    real = sn.blog_link
+    sn.blog_link = lambda s: real(s).replace("sample-flows", "moved") if s["draft"].version > 1 else real(s)
+    try:
+        run.reply("changes: tighten the intro")
+    finally:
+        sn.blog_link = real
+    posts = run.state()["social"]
+    assert run.state()["draft"].version > orig.version
+    assert all(p.link.endswith("/moved") and p.version == 2 for p in posts) and old.endswith("sample-flows")
+    assert (run.state().get("approvals") or {}).get("x") != 2 and not run.pub.calls
+
+
+def test_post_with_stale_link_is_blocked_at_publish(run, monkeypatch):
+    monkeypatch.setattr("nodes.social_node.run_link", lambda s: "https://ch-varun.xyz/blog/old")
+    _full(run)
+    run.reply("approve")
+    assert not run.pub.calls and "published blog URL" in run.texts
+
+
+def test_posted_false_with_empty_profile_is_unconfirmed(net):
+    p = approved()
+    net(Browser(post=BrowserResult(status="done", task_id="t1", data={"posted": False}), verify=seen()))
+    assert st.publish_social(p, approved_version=1, run_id="r1", store=get_store()).status == "unconfirmed"
