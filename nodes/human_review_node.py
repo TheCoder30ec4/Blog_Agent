@@ -53,16 +53,25 @@ def review_save_node(state: BlogState, config) -> dict:
         return {"status": "draft_saved"}
     try:
         site = website(config)
-        bid = state.get("site_draft_id")
-        if not bid:  # reuse an existing draft with this slug instead of creating a duplicate
-            bid = next((str(b.get("id") or b["slug"]) for b in site.list_blogs() if b.get("slug") == d.slug), None)
+        bid, blogs = state.get("site_draft_id"), site.list_blogs()
+        live = {str(b.get("id") or b.get("slug")): b.get("slug") for b in blogs if b.get("published") is not False}
+        if bid in live:  # published in the meantime: never write to a live post
+            bid = None
+        slug, n = d.slug, 2
+        while slug in live.values():  # the address belongs to a live post: take the next free one
+            slug, n = f"{d.slug[:56]}-{n}", n + 1
+        if slug != d.slug:
+            say(config, f"A live post already uses /blog/{d.slug}, so this draft becomes /blog/{slug}.")
+            d = d.model_copy(update={"slug": slug})
+        if not bid:  # reuse an unpublished draft with this slug instead of creating a duplicate
+            bid = next((str(b.get("id") or b["slug"]) for b in blogs if b.get("slug") == slug), None)
         if bid:
             site.update_blog_draft(bid, d, seo)
         else:
             bid = site.create_blog_draft(d, seo)
     except _SITE_ERRORS as e:
         return fail(state, config, f"saving site draft failed: {type(e).__name__}: {e}", exc=e, stage="Saving the site draft")
-    return {"site_draft_id": bid, "status": "draft_saved"}
+    return {"site_draft_id": bid, "draft": d, "status": "draft_saved"}
 
 
 def record_variety(state: BlogState) -> None:

@@ -251,6 +251,9 @@ def handle_message(text: str, action: str, args, graph, ch, waiting: Waiting | N
     word, rest = word.lower(), rest.strip()
     if waiting and _waiting_reply(text.strip(), word, rest, args, graph, ch, waiting):
         return
+    if waiting and waiting.current and word in ("new", "start", "post", "redo-media", "retry"):
+        ch.send_text(f"The older draft still waits. Answer it with 'resume {waiting.current} <reply>'.")
+        waiting.current = ""  # from here a plain "approve" can only mean the new run
     if word in ("new", "start", "post") and not (word == "post" and rest.lower() == "my work"):
         if word == "post" and not rest:
             ch.send_text("Usage: post <github url | link | topic>")
@@ -297,15 +300,25 @@ def _post_my_work(args, graph, ch) -> None:
 
 
 def _retry(network: str, ch) -> None:
-    """Try a post again only when it failed clearly before anything was clicked. Unconfirmed posts are never retried."""
+    """Try the newest post again if it failed before anything was clicked. An unconfirmed one needs the owner's word
+    ('retry x anyway') that it is not on the profile."""
+    network, _, word = network.partition(" ")
     if network not in SOCIAL:
         ch.send_text("Usage: retry x | retry linkedin")
         return
     store = get_store()
-    row = next((p for p in store.posts(status="failed") if p["network"] == network), None)
-    if not row:
+    row = next((p for p in store.posts(limit=500) if p["network"] == network), None)  # the newest only, never an older text
+    if row and row["status"] == "unconfirmed" and word != "anyway":
+        ch.send_text(f"I could not confirm this {network} post: {row['text'][:80]}…\nLook at your profile first. Only if it is NOT "
+                     f"there, send 'retry {network} anyway'.")
+        return
+    if row and row["status"] == "unconfirmed":
+        store.release_publish(row["run_id"], network)
+        store.save_post(row["run_id"], network, version=row["version"], text=row["text"], status="failed", url="")
+    elif not row or row["status"] != "failed":
         ch.send_text(f"Nothing to retry for {network}. (A post that could not be confirmed is never retried: look at your profile.)")
         return
+    ch.send_text(f"Trying the {network} post of run {row['run_id']} again (v{row['version']}): {row['text'][:80]}…")
     post = SocialPost(network=network, text=row["text"], version=row["version"])
     res = publish_social(post, approved_version=row["version"], run_id=row["run_id"], store=store)
     ch.send_text(f"{network}: {res.status} {res.url or res.note}".strip())
@@ -405,8 +418,7 @@ def _resume_review(rid: str, text: str, args, graph, ch, waiting: Waiting) -> No
     from workflow import resume_pipeline
 
     w = waiting.items.pop(rid)
-    if waiting.current == rid:
-        waiting.current = ""
+    waiting.current = ""  # a leftover "approve" must never reach another draft
     inj = _inj(ch)
     with _tracked(graph, rid, w["title"], ch):
         drive(graph, rid, resume_pipeline(rid, text, graph=graph, **inj), **inj)
@@ -416,6 +428,8 @@ def _waiting_reply(text: str, word: str, rest: str, args, graph, ch, waiting: Wa
     """True when the message was a review reply for a run that was announced as waiting."""
     if word == "resume":
         rid, _, reply = rest.partition(" ")
+        if rid not in waiting.items:  # e.g. a review that timed out after the start
+            waiting.items.update({w["run_id"]: w for w in find_waiting(graph, get_store())})
         if rid in waiting.items and reply.strip():
             _resume_review(rid, reply.strip(), args, graph, ch, waiting)
         else:

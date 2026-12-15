@@ -339,3 +339,11 @@ def test_groq_empty_reply_retried_with_low_effort_before_fallback(groq):
     first, second = (json.loads(r.content) for r in gw.requests)
     assert "reasoning_effort" not in first and second["reasoning_effort"] == "low"
     assert first["max_completion_tokens"] == call_llm.GROQ_MAX_TOKENS
+
+
+def test_gateway_redirect_never_carries_the_cloudflare_keys():
+    """Audit M1: the SDK default follows redirects and would send the CF-Access headers along."""
+    from agents.utils import call_llm
+
+    assert call_llm._no_redirects().follow_redirects is False
+    assert call_llm._chat(call_llm.get_settings().llm_model, "s").http_client is call_llm._no_redirects()

@@ -119,8 +119,24 @@ class ChannelHub:
             echo = text in self._echo
         if text.startswith(MIRROR.strip()) or echo:
             return
+        unseen = self._unseen()
         self.store.add_message(text, direction="in", via="whatsapp", run_id=self.run_id)
+        if unseen and text.lower().startswith("approve"):
+            self.send_text("Not approved yet: some of my messages had not reached WhatsApp when you wrote. "
+                           "Check the newest draft here or on the dashboard, then approve again.")
+            return
         self._route(text)
+
+    def _unseen(self) -> bool:
+        """Did anything sent since the owner's last message not arrive on WhatsApp?"""
+        if self._out.unfinished_tasks:
+            return True
+        for m in reversed(self.store.messages(limit=50, newest=True)):
+            if m["direction"] == "in":
+                return False
+            if not m["delivered"]:
+                return True
+        return False
 
     # -- Channel protocol -------------------------------------------------
     def send_text(self, text: str) -> None:

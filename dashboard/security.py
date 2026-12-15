@@ -90,6 +90,13 @@ class Limiter:
                 for k in [k for k in self._hits if k != "*" and not self._count(k, now)]:
                     del self._hits[k]
 
+    def forgive(self, keys: list[str]) -> None:
+        """A right password takes its own attempt back."""
+        with self._lock:
+            for k in ["*", *keys]:
+                if q := self._hits.get(k):
+                    q.pop()
+
 
 def origin_ok(origin: str | None, host: str | None, scheme: str, public_url: str = "") -> bool:
     """Writes need an Origin equal to the public URL or to this request's host."""

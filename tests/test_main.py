@@ -157,3 +157,29 @@ def test_find_waiting_reads_checkpoint_threads(tmp_path, monkeypatch):
     (w,) = main.find_waiting(graph, s)
     assert (w["run_id"], w["version"], w["title"], w["preview"]) == ("old-run", 15, "Legacy", "")
     s.close()
+
+
+def test_leftover_approve_never_reaches_the_older_draft(monkeypatch):
+    """Audit H1: once another run starts, a plain 'approve' must not publish the draft that waited before it."""
+    got = []
+    monkeypatch.setattr(main, "drive", lambda g, rid, *a, **k: got.append(rid))
+    for first in ("new https://x.dev/a", "post topic", "redo-media t", "retry x", "resume b approve"):
+        got.clear()
+        w = main.Waiting([{"run_id": r, "title": r, "version": 1, "preview": ""} for r in ("a", "b")])
+        for f in ("_run", "_redo", "_retry"):
+            monkeypatch.setattr(main, f, lambda *a, **k: None)
+        monkeypatch.setattr("workflow.resume_pipeline", lambda *a, **k: {})
+        monkeypatch.setattr(main, "_inj", lambda *a, **k: {})
+        ch = _Hub()
+        args = SimpleNamespace(thread=None, repo=None, topic=None, networks=None)
+        main.handle_message(first, "unknown", args, None, ch, w)
+        main.handle_message("approve", "approve", args, None, ch, w)
+        assert "a" not in got and "Nothing is waiting" in ch.sent[-1], first
+
+
+def test_timed_out_review_can_be_resumed_by_name(monkeypatch):
+    got = []
+    monkeypatch.setattr(main, "find_waiting", lambda g, s: [{"run_id": "late", "title": "L", "version": 1, "preview": ""}])
+    monkeypatch.setattr(main, "_resume_review", lambda rid, text, *a: got.append((rid, text)))
+    main.handle_message("resume late approve", "unknown", None, None, _Hub(), main.Waiting([]))
+    assert got == [("late", "approve")]

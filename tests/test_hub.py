@@ -280,3 +280,21 @@ def test_assistant_knows_published_links_waiting_drafts_and_untested_browser(sto
     assert "https://me.example/old" in text and "Running: nothing" in text and "Waiting for you: draft of run w" in text
     assert assistant.answer("hi", [], store, st, runs_dir=tmp_path, llm=lambda *a, **k: "in **review**") == "in review"
     assert len(overview.overview(store, tmp_path)["awaiting"]) == 1
+
+
+def test_whatsapp_approve_refused_until_every_message_arrived(store):
+    """Audit M2: a version that never reached WhatsApp must not be approved from there."""
+    wa = FakeWA("disconnected")
+    h = ChannelHub(wa, store, connect_wait_s=0)
+    h.send_text("Draft v2 ready")
+    h.flush(2)
+    h.from_whatsapp("approve")
+    assert h.wait_for_reply(0) is None and "Not approved yet" in store.messages()[-1]["text"]
+    wa.state = "connected"
+    h.send_text("Draft v2 ready")
+    h.flush(2)
+    h.from_whatsapp("changes: shorter")
+    h.send_text("Draft v3 ready")
+    h.flush(2)
+    h.from_whatsapp("approve")
+    assert [h.wait_for_reply(0).action, h.wait_for_reply(0).action] == ["changes", "approve"]
