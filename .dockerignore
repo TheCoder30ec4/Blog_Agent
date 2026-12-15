@@ -1,0 +1,14 @@
+.env*
+**/.env
+**/.env.*
+runs
+.git
+.venv*
+.venv 2
+.claude
+tests
+__pycache__
+**/__pycache__
+docs
+Dockerfile
+compose.yaml
