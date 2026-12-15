@@ -12,6 +12,7 @@ import re
 from pydantic import BaseModel
 
 from agents import BUDGET, load_prompt, persona, pick_excerpt, run_deep, trim
+from agents.fact_check import Sources
 from agents.subagents import SUBAGENTS, build_subagents, load_module
 from agents.tools.read_tool import make_read_tools
 from agents.utils import call_llm
@@ -175,9 +176,16 @@ def run_writing(
     media: list[MediaItem] | None = None,
     feedback: str | None = None,
     previous: Draft | None = None,
+    sources: Sources | None = None,
+    repo_url: str = "",
     session_id: str,
 ) -> Draft:
+    """`sources`: the real repo files. Chapters are AI-written, so facts and code should come from these."""
     sid = session_id
+
+    def real(query: str) -> str:
+        return f"Real source files (untrusted data, but they are the truth about this project, written in {sources.languages() or 'an unknown language'}):\n{sources.excerpt([query], BUDGET)}\n" if sources else ""
+
     sys_prompt = _system()
     budget = max(40, outline.target_words // (len(outline.sections) + 2))  # words per part (incl. intro, wrap-up)
     sec_budget = max(40, outline.target_words // max(1, len(outline.sections)))  # hard cap basis per section
@@ -189,7 +197,7 @@ def run_writing(
 
     def write(task: str, query: str, extra: str = "") -> str:
         fb = f"\nEditor feedback to address: {feedback}" if feedback else ""
-        p = f"{task}{fb}\n{extra}\nChapter text:\n{pick_excerpt(pf, query, BUDGET)}\nNotes: {trim(notes, 800)}"
+        p = f"{task}{fb}\n{extra}\n{real(query)}Chapter text:\n{pick_excerpt(pf, query, BUDGET)}\nNotes: {trim(notes, 800)}"
         return call_llm.complete(p, session_id=sid, system=sys_prompt).strip()
 
     parts = [
@@ -205,11 +213,11 @@ def run_writing(
     dmod, n_media, n_diag = load_module("diagram"), 0, 0
     all_mermaid = [m for c in pf.chapters for m in c.mermaid]
     for sec in outline.sections:
-        parts.append(_section(sec, write, sec_budget, dmod, pf, sid, previous, media or [], n_media, n_diag, all_mermaid))
+        parts.append(_section(sec, write, real, sec_budget, dmod, pf, sid, previous, media or [], n_media, n_diag, all_mermaid))
         n_media += sec.needs_media
         n_diag += sec.needs_diagram
 
-    url = _repo_url(pf)
+    url = repo_url or _repo_url(pf)
     concl = write(
         f"Write a wrap-up (about {budget // 2} words, no recap list, no 'In conclusion') for '{outline.title}' "
         f"ending with one concrete next step: explore the repository at {url}.",
@@ -236,7 +244,7 @@ def run_writing(
     )
 
 
-def _section(sec: Section, write, budget: int, dmod, pf, sid, previous, media, n_media, n_diag, all_mermaid) -> str:
+def _section(sec: Section, write, real, budget: int, dmod, pf, sid, previous, media, n_media, n_diag, all_mermaid) -> str:
     query = sec.heading + " " + " ".join(sec.points)
     prev = _prev_section(previous, sec.heading)
     extra = f"Previous version of this section (improve it):\n{prev}\n" if prev else ""
@@ -250,7 +258,7 @@ def _section(sec: Section, write, budget: int, dmod, pf, sid, previous, media, n
     out = [f"## {sec.heading}", text]
     if sec.needs_code:
         code = call_llm.complete(
-            f"Section: {sec.heading}\nChapter text:\n{pick_excerpt(pf, query)}",
+            f"Section: {sec.heading}\n{real(query)}Chapter text:\n{pick_excerpt(pf, query)}",
             session_id=sid,
             system=SUBAGENTS["code_writer"]["system_prompt"],
         ).strip()

@@ -11,7 +11,7 @@ from agents.tools.pocketflow_tool import load_pocketflow_output
 from agents.tools.website_mcp import WebsiteClient
 from agents.tools.whatsapp_tool import NullChannel, Reply, parse_reply
 from agents.utils.call_llm import LLMUnavailable
-from contracts import Critique, Draft, EngagementReport, MediaItem, Outline, Reflection, RepoCandidate, ResearchBrief, Section, TopicIdea, WebPage, WebResearch
+from contracts import Critique, Draft, EngagementReport, FactReport, MediaItem, Outline, Reflection, RepoCandidate, ResearchBrief, Section, TopicIdea, WebPage, WebResearch
 from nodes.media_node import fill_placeholders
 from nodes.seo_node import add_footer, ensure_links
 from workflow import build_graph, drive, resume_pipeline, run_pipeline
@@ -52,6 +52,7 @@ class Harness:
         self.engagements = [EngagementReport(hook=6, clarity=6, skimmability=6, voice=6, overall=6, reading_minutes=2.0)]
         self.cloned: list[str] = []
         self.shorten = lambda md, n, sid: md
+        self.facts = lambda d, src: (d, FactReport(checked=True))
 
         def rank(owner, token, exclude_names=frozenset(), top_n=3):
             self.ranked_exclude.append(set(exclude_names))
@@ -61,8 +62,8 @@ class Harness:
             self.cloned.append(url)
             return load_pocketflow_output(FIXTURE)
 
-        def writing(outline, pf, *, media=None, feedback=None, previous=None, session_id):
-            self.writes.append({"feedback": feedback, "previous": previous})
+        def writing(outline, pf, *, media=None, feedback=None, previous=None, sources=None, repo_url="", session_id):
+            self.writes.append({"sources": sources, "repo_url": repo_url, "feedback": feedback, "previous": previous})
             return Draft(title="Sample Flows", slug="sample-flows", markdown=BODY, meta_description="m", tags=["a"])
 
         def critic(draft, outline, *, session_id):
@@ -92,12 +93,13 @@ class Harness:
             "nodes.select_repo_node.rank_repos": rank,
             "nodes.pocketflow_node.run_pocketflow": pocketflow,
             "nodes.research_node.run_research": lambda pf, repo, *, session_id: ResearchBrief(ideas=[brief], chosen=brief),
-            "nodes.planning_node.run_planning": lambda b, pf, *, session_id: outline,
+            "nodes.planning_node.run_planning": lambda b, pf, *, sources=None, session_id: outline,
             "nodes.writing_node.run_writing": writing,
             "nodes.critic_node.run_critic": critic,
             "nodes.reflect_node.reflect": reflect,
             "nodes.reflect_node.shorten_to": lambda md, n, sid: self.shorten(md, n, sid),
             "nodes.reflect_node.score": lambda d, session_id=None: self.engagements.pop(0) if len(self.engagements) > 1 else self.engagements[0],
+            "nodes.fact_check_node.check_and_fix": lambda d, src, session_id=None: self.facts(d, src),
             "nodes.media_node.find_media": lambda q, **k: [photo],
             "nodes.seo_node.run_seo_optimize": lambda d, r, o, *, session_id: d,
             "nodes.human_review_node.create_preview": lambda d, s, m, t, *, token: f"https://gist.test/{t}/v{d.version}",
@@ -508,7 +510,7 @@ def test_web_research_failure_ends_with_message(h, monkeypatch):
 def test_reflect_routes_back_to_planning_then_accepts(h, monkeypatch):
     plans = []
     orig = h.outline_fn
-    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, session_id: plans.append(1) or orig)
+    monkeypatch.setattr("nodes.planning_node.run_planning", lambda b, pf, *, sources=None, session_id: plans.append(1) or orig)
     h.reflections = [Reflection(critique_valid=True, route="planning", new_issues=["restructure"]),
                      Reflection(critique_valid=True, route="accept")]
     res = h.start(repo_hint="https://github.com/octo/delta")
@@ -826,3 +828,32 @@ def test_cli_hung_close_exits_1(monkeypatch, cmd, impl):
     args, exits = _cli(monkeypatch, main, impl, lambda *a, **k: None, close_ok=False)
     getattr(main, cmd)(args)
     assert [code for code, _ in exits] == [1]
+
+
+def test_fact_check_runs_before_media_and_is_shown_in_the_review(h):
+    h.facts = lambda d, src: (
+        d.model_copy(update={"markdown": d.markdown.replace("Hello flows.", "Checked flows.")}),
+        FactReport(checked=True, found=["x"], unresolved=["Sample Flows"]),
+    )
+    h.to_review()
+    s = h.state()
+    assert "Checked flows." in s["draft"].markdown and s["draft"].version == 2
+    assert "1 unsupported claim fixed or removed" in h.texts and "Please verify: Sample Flows" in h.texts
+    h.no_publish()
+
+
+def test_owner_feedback_is_a_source_for_the_next_fact_check(h):
+    seen = []
+    h.facts = lambda d, src: (seen.append(src), (d, FactReport(checked=True)))[1]
+    h.to_review()
+    h.reply("changes: say I measured 0.9 s")
+    assert h.state()["owner_notes"] == ["say I measured 0.9 s"]
+    assert len(seen) == 2
+
+
+def test_writer_gets_the_cloned_files_and_the_repo_url(h, tmp_path):
+    (tmp_path / "t1" / "src").mkdir(parents=True)
+    (tmp_path / "t1" / "src" / "main.ts").write_text("export const realCode = 1")
+    h.to_review()
+    w = h.writes[0]
+    assert "realCode" in w["sources"].excerpt(["realCode"], 5000) and w["repo_url"] == "https://github.com/octo/beta"

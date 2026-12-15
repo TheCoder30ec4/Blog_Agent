@@ -2,7 +2,7 @@
 
 intake -> (repo) select_repo -> pocketflow -> research -+
        -> (topic) web_research -------------------------+-> planning -> writing -> critic -> reflect
-reflect -> research | planning | writing (max 3 rounds) | accept -> media -> seo -> review -> publish.
+reflect -> research | planning | writing (max 3 rounds) | accept -> fact_check -> media -> seo -> review -> publish.
 seo without images -> media once. redo_media (published post) enters at media and ends in an in-place update.
 
 interrupt() points: choose_repo (no repo hint) and human_review. State is checkpointed (SQLite), so a run
@@ -23,6 +23,7 @@ from langgraph.types import Command
 from agents.tools.whatsapp_tool import Reply, parse_reply
 from nodes._common import FlowState, runs_dir
 from nodes.critic_node import critic_node
+from nodes.fact_check_node import fact_check_node
 from nodes.human_review_node import after_review, human_review_node, review_prepare_node, review_save_node
 from nodes.intake_node import after_intake, classify, intake_node
 from nodes.media_node import media_node, strip_disallowed_images
@@ -42,13 +43,13 @@ _NODES = {
     "intake": intake_node, "select_repo": select_repo_node, "choose_repo": choose_repo_node,
     "pocketflow": pocketflow_node, "research": research_node, "web_research": web_research_node,
     "planning": planning_node, "writing": writing_node, "critic": critic_node, "reflect": reflect_node,
-    "media": media_node, "seo": seo_node, "review_save": review_save_node, "review_prepare": review_prepare_node,
+    "fact_check": fact_check_node, "media": media_node, "seo": seo_node, "review_save": review_save_node, "review_prepare": review_prepare_node,
     "human_review": human_review_node, "publish": publish_node,
 }
 # unconditional-unless-failed edges
 _NEXT = {
     "choose_repo": "pocketflow", "pocketflow": "research", "research": "planning", "web_research": "planning",
-    "planning": "writing", "writing": "critic", "critic": "reflect", "media": "seo",
+    "planning": "writing", "writing": "critic", "critic": "reflect", "fact_check": "media", "media": "seo",
     "review_save": "review_prepare", "review_prepare": "human_review",
 }
 
@@ -71,7 +72,7 @@ def build_graph(checkpointer=None):
         g.add_conditional_edges(a, lambda s, b=b: END if _failed(s) else b, [b, END])
     g.add_conditional_edges(
         "reflect", lambda s: END if _failed(s) else after_reflect(s),
-        ["research", "web_research", "planning", "writing", "media", END],
+        ["research", "web_research", "planning", "writing", "fact_check", END],
     )
     g.add_conditional_edges("seo", lambda s: END if _failed(s) else after_seo(s), ["media", "review_save", END])
     g.add_conditional_edges(

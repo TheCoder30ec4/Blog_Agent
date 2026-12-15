@@ -65,6 +65,8 @@ def crawl_local_files(
 
         for filename in files:
             filepath = os.path.join(root, filename)
+            if os.path.islink(filepath):  # a cloned repo must not point us at local files
+                continue
             all_files.append(filepath)
 
     total_files = len(all_files)

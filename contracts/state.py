@@ -12,6 +12,8 @@ __all__ = [
     "Critique",
     "Draft",
     "EngagementReport",
+    "FactIssue",
+    "FactReport",
     "MediaItem",
     "Outline",
     "PocketFlowResult",
@@ -195,6 +197,20 @@ class EngagementReport(BaseModel):
     engaging: bool = False  # overall >= 7 and reading_minutes <= 3 and len(ai_tells) <= 2
 
 
+class FactIssue(BaseModel):
+    quote: str  # exact words from the draft
+    why: str = ""
+    kind: Literal["number", "command", "code", "personal", "fact"] = "fact"
+
+
+class FactReport(BaseModel):
+    checked: bool = False  # False: the model was unavailable, only plain-code checks ran
+    has_sources: bool = True  # real repo files or fetched pages, not just AI-written chapters
+    found: list[str] = Field(default_factory=list)  # unsupported claims in the draft as it came in
+    removed: int = 0  # claims cut because rewriting did not fix them
+    unresolved: list[str] = Field(default_factory=list)  # title/heading claims the owner must verify
+
+
 class Reflection(BaseModel):
     critique_valid: bool
     kept_issues: list[str] = Field(default_factory=list)
@@ -227,3 +243,5 @@ class BlogState(TypedDict, total=False):
     web_research: WebResearch
     reflection: Reflection
     reflection_rounds: int
+    fact_check: FactReport
+    owner_notes: list[str]  # review feedback: the owner's own words count as a source

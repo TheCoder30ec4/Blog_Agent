@@ -69,7 +69,7 @@ def find_root_readme(directory):
     try:
         for name in sorted(os.listdir(directory)):
             full = os.path.join(directory, name)
-            if _is_readme(name) and os.path.isfile(full):
+            if _is_readme(name) and os.path.isfile(full) and not os.path.islink(full):
                 with open(full, "r", encoding="utf-8-sig", errors="replace") as f:
                     return name, f.read()
     except OSError:

@@ -145,3 +145,10 @@ Posts are a 2-3 minute read: planner emits max 4 sections (intro and wrap-up inc
 New state keys: `source`, `web_research`, `reflection`, `reflection_rounds`. `Section.tone` defaults to "serious".
 
 Note: blog images may only use hosts mermaid.ink, api.openverse.org, media*.giphy.com, i.imgflip.com (site CSP).
+
+# agents/fact_check.py
+build_sources(pf: PocketFlowResult | None, web: WebResearch | None, repo_dir: Path | None, owner_notes: list[str] | None = None) -> Sources
+Sources.excerpt(parts: list[str], budget: int) -> str   # best passages for each part
+check_and_fix(draft: Draft, src: Sources, *, session_id: str | None = None) -> tuple[Draft, FactReport]   # no LLMUnavailable: report.checked is False
+
+`run_planning` and `run_writing` also take `sources: Sources | None` (real repo files); `run_writing` takes `repo_url: str`. New state keys: `fact_check`, `owner_notes`.

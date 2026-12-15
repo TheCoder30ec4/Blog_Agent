@@ -2,7 +2,7 @@
 
 Turns one of your GitHub repos into a published blog post, with you approving every step that matters over WhatsApp.
 
-Pipeline: pick a repo (or give a link or topic, see below), analyse it with PocketFlow, research and plan with deep agents, write, self-critique with a reflection loop (max 3 rounds), add diagrams and media, SEO-fix, save a draft on your website, send you a preview, and publish only after you reply `approve`. Every post ends with a `## Links & Resources` footer (repo, issues, contributing guide, GitHub profile, related projects, your website). Then it cross-posts to Dev.to and Hashnode with a canonical URL pointing at your site.
+Pipeline: pick a repo (or give a link or topic, see below), analyse it with PocketFlow, research and plan with deep agents, write, self-critique with a reflection loop (max 3 rounds), fact-check against the real source files, add diagrams and media, SEO-fix, save a draft on your website, send you a preview, and publish only after you reply `approve`. Every post ends with a `## Links & Resources` footer (repo, issues, contributing guide, GitHub profile, related projects, your website). Then it cross-posts to Dev.to and Hashnode with a canonical URL pointing at your site.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ flowchart TD
     R -->|route: research, topic path: pages reused| W
     R -->|route: planning| E
     R -->|route: writing| F
-    R -->|accept, or 3 rounds done| H[media]
+    R -->|accept, or 3 rounds done| FC[fact_check] --> H[media]
     H --> S[seo]
     S -->|no images, first time| H
     S --> J[review_prepare: site draft + preview]
@@ -72,6 +72,16 @@ Send `new <link or topic>` on WhatsApp (or `run --topic ...`):
 - `new https://github.com/owner/repo` runs the repo path (PocketFlow).
 - `new https://example.com/article` or `new async rust patterns` runs the topic path: no PocketFlow, no repo. The agent searches DuckDuckGo (HTML endpoint, no API key, best effort and rate limited) or fetches the link plus pages it links to (SSRF-guarded fetch, X/Twitter links via fxtwitter), writes only from those pages, and ends the post with a Sources footer.
 - `new` alone ranks your repos as before.
+
+## Fact check
+
+PocketFlow chapters are AI-written, so the writer also gets passages from the cloned repo, and the finished draft is checked against the repo files (or the fetched pages for links and topics):
+
+1. Plain code looks up every number with a unit, shell command and import in the sources. Code snippets must be copied from them.
+2. The model lists other unsupported claims, including personal stories that never happened. It can only clear a number with a quote that really is in the sources.
+3. Each unsupported claim is rewritten from the sources (2 rounds). What is still unsupported is cut.
+
+The review message says how many claims were fixed, and names a title or heading you should verify yourself. Your own `changes:` feedback counts as a source, so "say I measured 0.9 s" is kept. If the LLM is down, the message says that the check could not finish. The check lowers the risk of invented facts; it does not remove it, so still read the draft.
 
 ## Media and redo-media
 

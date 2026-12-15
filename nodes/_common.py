@@ -10,6 +10,7 @@ from typing import Any
 
 import openai
 
+from agents.fact_check import Sources, build_sources
 from agents.tools.whatsapp_tool import NullChannel
 from agents.utils.call_llm import LLMUnavailable
 from agents.utils.settings import REPO_ROOT, get_settings
@@ -46,6 +47,14 @@ def channel(config):
     if "channel" not in c:  # one shared NullChannel per config
         c["channel"] = NullChannel()
     return c["channel"]
+
+
+def real_sources(state, config) -> Sources | None:
+    """The cloned repo files of this run (None for links and topics, or when the clone is gone)."""
+    if state.get("web_research"):
+        return None
+    src = build_sources(None, None, runs_dir(config) / sid(state) / "src", state.get("owner_notes"))
+    return src if src.primary else None
 
 
 def say(config, text: str) -> None:
