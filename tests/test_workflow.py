@@ -207,7 +207,7 @@ def test_f_llm_unavailable_in_critic_ends_cleanly_with_notice(h):
     h.start()
     res = h.reply("1")
     assert "__interrupt__" not in res and h.state()["status"] == "failed"
-    assert "consider an alternative model" in h.texts and h.state()["errors"]
+    assert "primary and fallback models both failed" in h.texts and h.state()["errors"]
     h.no_publish()
 
 

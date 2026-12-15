@@ -89,7 +89,7 @@ def run_pocketflow(
     out.mkdir(parents=True, exist_ok=True)
 
     env = dict(os.environ)
-    env.setdefault("LLM_PROVIDER", "GATEWAY")
+    env.setdefault("LLM_PROVIDER", get_settings().llm_provider)
     if token := get_settings().github_token:
         env["GITHUB_TOKEN"] = token
     src = out.parent / "src"

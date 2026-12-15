@@ -80,3 +80,21 @@ def test_run_pocketflow_keeps_provider(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError):
         pt.run_pocketflow("https://github.com/o/r", tmp_path)
     assert seen["env"]["LLM_PROVIDER"] == "GEMINI"
+
+
+def test_pocketflow_subprocess_follows_settings_provider(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    seen = {}
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    monkeypatch.setattr(pt, "get_settings", lambda: SimpleNamespace(llm_provider="GROQ", github_token=""))
+    monkeypatch.setattr(pt, "_shallow_clone", lambda *a: True)
+
+    def fake_run(cmd, **kw):
+        seen.update(kw["env"])
+        return SimpleNamespace(returncode=1, stderr="stop", stdout="")
+
+    monkeypatch.setattr(pt.subprocess, "run", fake_run)
+    with pytest.raises(Exception, match="stop"):
+        pt.run_pocketflow("https://github.com/o/r", tmp_path / "out")
+    assert seen["LLM_PROVIDER"] == "GROQ"

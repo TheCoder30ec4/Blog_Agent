@@ -68,13 +68,13 @@ def _call_llm_provider(prompt: str) -> str:
 
     Session tag: BLOG_AGENT_SESSION_ID (the blog thread_id) when set.
     """
-    logger.info(f"LLM call via gateway: prompt_chars={len(prompt)} model={os.getenv('LLM_MODEL', '?')}")
+    logger.info(f"LLM call via gateway: prompt_chars={len(prompt)} model={gateway.get_settings().llm_model}")
     return gateway.complete(prompt, session_id=os.getenv("BLOG_AGENT_SESSION_ID"))
 
 
 # By default, we Google Gemini 2.5 pro, as it shows great performance for code understanding
 def call_llm(prompt: str, use_cache: bool = True) -> str:
-    logger.info(f"PROMPT: chars={len(prompt)} model={os.getenv('LLM_MODEL') or os.getenv('GEMINI_MODEL', '?')}")
+    logger.info(f"PROMPT: chars={len(prompt)} provider={os.getenv('LLM_PROVIDER', '?')}")
 
     # Check cache if enabled
     if use_cache:

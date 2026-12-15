@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from functools import lru_cache
 from pathlib import Path
 
 from dotenv import dotenv_values
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 
 
 def _s(env: str, default: str = "", *, secret: bool = False):
@@ -18,10 +19,14 @@ def _s(env: str, default: str = "", *, secret: bool = False):
 
 @dataclass(frozen=True)
 class Settings:
+    llm_provider: str = _s("LLM_PROVIDER", "GATEWAY")  # GATEWAY | GROQ (GEMINI: PocketFlow only)
     llm_base_url: str = _s("LLM_BASE_URL")
     llm_api_key: str = _s("LLM_API_KEY", secret=True)
     llm_model: str = _s("LLM_MODEL", "qwen3.5:4b")
     llm_fallback_model: str = _s("LLM_FALLBACK_MODEL", "gemma4:e2b")
+    groq_api_key: str = _s("GROQ_API_KEY", secret=True)
+    groq_model: str = _s("GROQ_MODEL", "openai/gpt-oss-120b")
+    groq_fallback_model: str = _s("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
     cf_access_client_id: str = _s("CF_ACCESS_CLIENT_ID", secret=True)
     cf_access_client_secret: str = _s("CF_ACCESS_CLIENT_SECRET", secret=True)
     github_token: str = _s("GITHUB_TOKEN", secret=True)
@@ -69,7 +74,15 @@ def load_settings() -> Settings:
         v = vals.get(f.metadata["env"], "").strip()
         if v:
             kw[f.name] = v
-    return Settings(**kw)
+    s = Settings(**kw)
+    if s.llm_provider.upper() != "GROQ":
+        return s
+    if not s.groq_api_key:
+        raise ValueError("LLM_PROVIDER=GROQ needs GROQ_API_KEY")
+    # llm_* is always the active provider; gateway credentials are dropped so they can't reach Groq.
+    return replace(s, llm_provider="GROQ", llm_base_url=GROQ_BASE_URL, llm_api_key=s.groq_api_key,
+                   llm_model=s.groq_model, llm_fallback_model=s.groq_fallback_model,
+                   cf_access_client_id="", cf_access_client_secret="")
 
 
 @lru_cache(maxsize=1)
