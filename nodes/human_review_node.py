@@ -26,7 +26,7 @@ from contracts import BlogState, FeedbackRoute, ReviewDecision, Source
 
 from ._common import engagement_line, fail, say, sid, website
 from .simulate_node import sim_line
-from .social_node import HELP, LABEL, after_package, nets, package_review_node, versions
+from .social_node import HELP, LABEL, blog_link, after_package, nets, package_review_node, versions
 from .fact_check_node import fact_line
 from .media_node import image_urls
 
@@ -41,6 +41,11 @@ def approved_version(rv: ReviewDecision | None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _package(state: BlogState) -> bool:
+    """Blog plus posts in one review. New pictures for a live post are a plain blog update, whatever the run was."""
+    return bool(state.get("networks")) and not state.get("redo_media")
+
+
 def _topic_path(state: BlogState) -> bool:
     return bool((src := state.get("source")) and src.kind == "topic")
 
@@ -53,7 +58,7 @@ def review_save_node(state: BlogState, config) -> dict:
         return {"status": "draft_saved"}
     try:
         site = website(config)
-        bid, blogs = state.get("site_draft_id"), site.list_blogs()
+        bid, blogs, posts = state.get("site_draft_id"), site.list_blogs(), list(state.get("social") or [])
         live = {str(b.get("id") or b.get("slug")): b.get("slug") for b in blogs if b.get("published") is not False}
         if bid in live:  # published in the meantime: never write to a live post
             bid = None
@@ -62,7 +67,12 @@ def review_save_node(state: BlogState, config) -> dict:
             slug, n = f"{d.slug[:56]}-{n}", n + 1
         if slug != d.slug:
             say(config, f"A live post already uses /blog/{d.slug}, so this draft becomes /blog/{slug}.")
-            d = d.model_copy(update={"slug": slug})
+            old, seen = blog_link(state), bool(state.get("shown"))
+            # Anything already shown gets a new version, so an approval given for the old address no longer counts.
+            d = d.model_copy(update={"slug": slug, "version": d.version + seen})
+            new = blog_link({**state, "draft": d})
+            posts = [p.model_copy(update={"text": p.text.replace(old, new), "link": new, "version": p.version + seen})
+                     if p.link == old else p for p in posts]
         if not bid:  # reuse an unpublished draft with this slug instead of creating a duplicate
             bid = next((str(b.get("id") or b["slug"]) for b in blogs if b.get("slug") == slug), None)
         if bid:
@@ -71,7 +81,7 @@ def review_save_node(state: BlogState, config) -> dict:
             bid = site.create_blog_draft(d, seo)
     except _SITE_ERRORS as e:
         return fail(state, config, f"saving site draft failed: {type(e).__name__}: {e}", exc=e, stage="Saving the site draft")
-    return {"site_draft_id": bid, "draft": d, "status": "draft_saved"}
+    return {"site_draft_id": bid, "draft": d, "status": "draft_saved", **({"social": posts} if posts else {})}
 
 
 def record_variety(state: BlogState) -> None:
@@ -94,7 +104,7 @@ def record_variety(state: BlogState) -> None:
 
 
 def review_prepare_node(state: BlogState, config) -> dict:
-    if state.get("networks"):
+    if _package(state):
         return package_prepare(state, config)
     d, seo = state["draft"], state["seo"]
     record_variety(state)
@@ -144,7 +154,7 @@ def package_prepare(state: BlogState, config) -> dict:
 
 
 def human_review_node(state: BlogState, config) -> dict:
-    if state.get("networks"):
+    if _package(state):
         return package_review_node(state, config)
     ver = state["draft"].version
     payload = {"kind": "review", "draft_version": ver, "site_draft_id": state.get("site_draft_id", ""),
@@ -176,7 +186,7 @@ def human_review_node(state: BlogState, config) -> dict:
 
 
 def after_review(state: BlogState) -> str:
-    return after_package(state) if state.get("networks") else blog_after_review(state)
+    return after_package(state) if _package(state) else blog_after_review(state)
 
 
 def blog_after_review(state: BlogState) -> str:

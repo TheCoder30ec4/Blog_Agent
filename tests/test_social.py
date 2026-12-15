@@ -540,3 +540,26 @@ def test_retry_takes_the_newest_post_only_and_unconfirmed_needs_the_owners_word(
     assert b.n("post") == 1 and s.get_post("new", "x")["status"] == "posted" and s.get_post("old", "x")["status"] == "failed"
     main._retry("x", ch)
     assert b.n("post") == 1 and "Nothing to retry" in sent[-1]
+
+
+def test_new_address_reaches_the_posts_and_voids_earlier_approvals(run):
+    """Audit N3 and N5: another live post takes the address after 'approve blog'."""
+    _full(run)
+    run.reply("approve blog")
+    run.mcp.responses["list_items"] = [{"id": "other", "slug": "sample-flows", "published": True}]
+    run.reply("changes x: shorter")
+    s = run.state()
+    assert s["draft"].slug == "sample-flows-2" and all(p.link.endswith("/sample-flows-2") and p.link in p.text for p in s["social"])
+    assert (s.get("approvals") or {}).get("blog") != s["draft"].version and "publish_blog" not in run.mcp.names
+
+
+def test_redo_media_of_a_package_run_updates_the_blog_and_posts_nothing(run):
+    """Audit N7: it reported 'Done' without updating the site and sent an earlier failed post."""
+    from workflow import redo_media
+
+    _full(run)
+    run.reply("approve")
+    posts, updates = len(run.pub.calls), run.mcp.names.count("update_blog")
+    redo_media("t1", graph=run.graph, **run.inj)
+    run.reply("approve")
+    assert run.mcp.names.count("update_blog") == updates + 1 and len(run.pub.calls) == posts and "Updated:" in run.texts

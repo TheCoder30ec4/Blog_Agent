@@ -40,7 +40,7 @@ class Harness:
         fake_mcp.responses.update(
             list_items=[{"slug": "old-post", "title": "Old"}],
             create_blog={"id": "b1"},
-            get_item={"id": "b1", "slug": "sample-flows"},
+            get_item={"id": "b1", "slug": "sample-flows", "published": False},
             publish_blog={"url": f"{SITE}/blog/sample-flows"},
         )
         self.site = WebsiteClient("http://mcp.test", "tok", transport=fake_mcp.transport)

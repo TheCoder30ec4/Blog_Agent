@@ -85,6 +85,9 @@ class _Hub:
     def __init__(self):
         self.sent = []
 
+    def wait_for_reply(self, timeout_s):
+        return None
+
     def send_text(self, t):
         self.sent.append(t)
 
@@ -122,19 +125,24 @@ def test_serve_sends_each_reply_to_its_run(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "sqlite_saver", lambda: None)
 
     def dash(hub, *_):
-        hub.submit("approve", run_id="r-old", version=2)
-        hub.submit("changes: the pictures are wrong")
-        real, n = hub.wait_for_reply, iter(range(2))
+        hub.submit("approve")  # sent while starting: must not reach any draft
+        real, todo = hub.wait_for_reply, [
+            lambda: hub.submit("approve", run_id="r-old", version=2), lambda: hub.submit("changes: the pictures are wrong")]
+        order = iter([todo[1], todo[0]])
 
         def wait(t):
-            if next(n, None) is None:
+            if t == 0:
+                return real(0)
+            if (f := next(order, None)) is None:
                 raise KeyboardInterrupt
+            f()
             return real(0)
         hub.wait_for_reply = wait
     monkeypatch.setattr(main, "start_dashboard", dash)
     with pytest.raises(KeyboardInterrupt):
         main.cmd_serve(None)
-    assert got == [("r-old", "approve"), ("r-new", "changes: the pictures are wrong")]
+    assert got == [("r-new", "changes: the pictures are wrong"), ("r-old", "approve")]
+    assert any("ignored 1 message" in m["text"] for m in s.messages())
 
 
 def test_plain_approve_never_hits_unannounced_run():
@@ -183,3 +191,15 @@ def test_timed_out_review_can_be_resumed_by_name(monkeypatch):
     monkeypatch.setattr(main, "_resume_review", lambda rid, text, *a: got.append((rid, text)))
     main.handle_message("resume late approve", "unknown", None, None, _Hub(), main.Waiting([]))
     assert got == [("late", "approve")]
+
+
+def test_doubled_retry_runs_once(monkeypatch):
+    """Audit N2: the second, already queued 'retry x anyway' must not release the new claim and post again."""
+    from agents.tools.whatsapp_tool import parse_reply
+
+    n, ch = [], _Hub()
+    q = [parse_reply("retry x anyway")]
+    ch.wait_for_reply = lambda t: q.pop() if q else None
+    monkeypatch.setattr(main, "_retry", lambda *a: n.append(a))
+    main.handle_message("retry x anyway", "unknown", None, None, ch, main.Waiting([]))
+    assert len(n) == 1 and not q and "ignored 1" in ch.sent[-1]

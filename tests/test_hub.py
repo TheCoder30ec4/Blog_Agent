@@ -291,10 +291,10 @@ def test_whatsapp_approve_refused_until_every_message_arrived(store):
     h.from_whatsapp("approve")
     assert h.wait_for_reply(0) is None and "Not approved yet" in store.messages()[-1]["text"]
     wa.state = "connected"
-    h.send_text("Draft v2 ready")
-    h.flush(2)
-    h.from_whatsapp("changes: shorter")
-    h.send_text("Draft v3 ready")
-    h.flush(2)
+    h.from_whatsapp("changes: shorter")  # any other message does not reset the check
+    assert h.wait_for_reply(0).action == "changes"
+    h.from_whatsapp("resume b approve")  # nor does naming the run
+    assert h.wait_for_reply(0) is None
+    h.flush(2)  # now the notice itself arrived
     h.from_whatsapp("approve")
-    assert [h.wait_for_reply(0).action, h.wait_for_reply(0).action] == ["changes", "approve"]
+    assert h.wait_for_reply(0).action == "approve"

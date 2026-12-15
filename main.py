@@ -43,7 +43,9 @@ _SECRET = re.compile(r"(?i)\b((?:api[_-]?)?key=)[^&\s'\")]+|\b(Bearer\s+)[A-Za-z
 
 
 def redact(text: str) -> str:
-    return _SECRET.sub(lambda m: (m.group(1) or m.group(2)) + "***", text)
+    from agents.utils.redact import redact as by_value  # also the bare values of the configured secrets
+
+    return by_value(_SECRET.sub(lambda m: (m.group(1) or m.group(2)) + "***", text))
 
 
 class RedactFilter(logging.Filter):
@@ -265,6 +267,7 @@ def handle_message(text: str, action: str, args, graph, ch, waiting: Waiting | N
         _post_my_work(args, graph, ch)
     elif word == "retry":
         _retry(rest.lower(), ch)
+        _drop_queued(ch, "while I was posting")  # a doubled "retry" must not post twice
     elif word == "redo-media":
         if rest:
             _redo(rest, graph, ch)
@@ -408,6 +411,11 @@ def _announce(graph, store, hub) -> Waiting:
     return w
 
 
+def _drop_queued(ch, when: str) -> None:
+    if n := drain(ch):
+        ch.send_text(f"I ignored {n} message(s) sent {when}. Please send them again if you still want them.")
+
+
 def _is_review_text(text: str) -> bool:
     from nodes.social_node import parse_package
 
@@ -460,6 +468,7 @@ def cmd_serve(args) -> None:
     hub.send_text(HELP)
     try:
         waiting = _announce(graph, store, hub)
+        _drop_queued(hub, "while I was starting")  # it can't be an answer to a draft announced just now
         while True:
             r = hub.wait_for_reply(60)
             if r is None:

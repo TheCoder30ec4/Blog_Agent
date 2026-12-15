@@ -20,7 +20,7 @@ _CROSS_ERRORS = (RuntimeError, ValueError, httpx.HTTPError)
 
 
 def publish_node(state: BlogState, config) -> dict:
-    if not state.get("networks"):
+    if not state.get("networks") or state.get("redo_media"):
         return publish_blog(state, config)
     return publish_package(state, config)
 
@@ -97,7 +97,7 @@ def publish_blog(state: BlogState, config) -> dict:
     if state.get("redo_media"):
         return _redo_update(state, config, d, site, bid, s, errors)
     try:
-        if site.get_blog(bid).get("published"):  # e.g. resumed after a crash: never publish or cross-post twice
+        if site.get_blog(bid).get("published") is not False:  # unknown counts as live; e.g. resumed after a crash: never publish or cross-post twice
             return fail(state, config, "This blog is already live; nothing was changed or posted again.", stage="Site publish")
         site.update_blog_draft(bid, d, state["seo"])  # exactly the approved text, whatever wrote to the draft since
         url = site.publish_approved(bid, rv) or f"{s.site_base_url.rstrip('/')}/blog/{d.slug}"

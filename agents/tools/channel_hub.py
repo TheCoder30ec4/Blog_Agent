@@ -31,6 +31,9 @@ _DRAFT = re.compile(r"\b(fix|change|make|add|remove|rewrite|update|use|replace|s
 ASK_LIMIT, ASK_WINDOW = 20, 600
 
 
+_APPROVES = re.compile(r"\s*(resume\s+\S+\s+)?approve", re.I)
+
+
 class StaleVersion(Exception):
     """The version the owner clicked is not the one awaiting review any more."""
 
@@ -44,6 +47,7 @@ class ChannelHub:
         self._out: queue.Queue = queue.Queue(maxsize=200)
         self._sender: threading.Thread | None = None
         self._asks: deque[float] = deque()
+        self._missed = False  # a message of ours did not reach WhatsApp and the owner was not told yet
         self._asking = threading.Lock()
         self.run_id = ""  # set by main while a run is active; tags messages
         self._q: queue.Queue[Reply] = queue.Queue()
@@ -77,7 +81,7 @@ class ChannelHub:
         try:
             self._out.put_nowait(item)
         except queue.Full:  # WhatsApp is down for good: the message stays in the store as not delivered
-            pass
+            self._missed = True
 
     def _send_loop(self) -> None:
         while True:
@@ -86,7 +90,12 @@ class ChannelHub:
                 end = time.monotonic() + self.connect_wait_s
                 while self.whatsapp_state()["state"] == "connecting" and time.monotonic() < end:
                     time.sleep(0.1)
-                if self._connected() and self._deliver(kind, payload) and mid:
+                sent = self._connected() and self._deliver(kind, payload)
+                if not sent:
+                    self._missed = True
+                elif kind == "notice":
+                    self._missed = False
+                if sent and mid:
                     self.store._run("UPDATE messages SET delivered=1 WHERE id=?", (mid,))  # noqa: SLF001
             finally:
                 self._out.task_done()
@@ -119,24 +128,17 @@ class ChannelHub:
             echo = text in self._echo
         if text.startswith(MIRROR.strip()) or echo:
             return
-        unseen = self._unseen()
         self.store.add_message(text, direction="in", via="whatsapp", run_id=self.run_id)
-        if unseen and text.lower().startswith("approve"):
-            self.send_text("Not approved yet: some of my messages had not reached WhatsApp when you wrote. "
+        if (self._out.unfinished_tasks or self._missed) and _APPROVES.match(text):
+            self._tell_missed("Not approved yet: some of my messages had not reached WhatsApp when you wrote. "
                            "Check the newest draft here or on the dashboard, then approve again.")
             return
         self._route(text)
 
-    def _unseen(self) -> bool:
-        """Did anything sent since the owner's last message not arrive on WhatsApp?"""
-        if self._out.unfinished_tasks:
-            return True
-        for m in reversed(self.store.messages(limit=50, newest=True)):
-            if m["direction"] == "in":
-                return False
-            if not m["delivered"]:
-                return True
-        return False
+    def _tell_missed(self, text: str) -> None:
+        """Only this notice, once it has really arrived, lets the next WhatsApp approve through."""
+        mid = self.store.add_message(text, direction="out", via="agent", run_id=self.run_id, delivered=False)
+        self._enqueue(("notice", text, mid))
 
     # -- Channel protocol -------------------------------------------------
     def send_text(self, text: str) -> None:
