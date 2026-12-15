@@ -20,7 +20,7 @@ _CROSS_ERRORS = (RuntimeError, ValueError, httpx.HTTPError)
 
 
 def publish_node(state: BlogState, config) -> dict:
-    if not state.get("networks"):
+    if not state.get("networks") or state.get("redo_media"):
         return publish_blog(state, config)
     return publish_package(state, config)
 
@@ -69,7 +69,7 @@ def publish_package(state: BlogState, config) -> dict:
             say(config, f"📤 Posting to {LABEL[p.network]}…")
             results.append(publish_social(p, approved_version=ap.get(p.network), run_id=sid(state), store=store))
     for r in results:
-        what = {"posted": f"posted {r.url}".strip(), "unconfirmed": "NOT CONFIRMED, please look at your profile (I will not post again)",
+        what = {"posted": f"posted {r.url}".strip(), "unconfirmed": f"NOT CONFIRMED, please look at your profile. Only if it is not there: 'retry {r.network} anyway'",
                 "failed": f"not posted ({r.note})"}.get(r.status, r.status)
         lines.append(f"{LABEL[r.network]}: {what}")
     say(config, "🎉 Done.\n" + "\n".join(lines) + ("\nSay 'retry x' or 'retry linkedin' to try a failed one again." if any(r.status == "failed" for r in results) else ""))
@@ -97,6 +97,9 @@ def publish_blog(state: BlogState, config) -> dict:
     if state.get("redo_media"):
         return _redo_update(state, config, d, site, bid, s, errors)
     try:
+        if site.get_blog(bid).get("published") is not False:  # unknown counts as live; e.g. resumed after a crash: never publish or cross-post twice
+            return fail(state, config, "This blog is already live; nothing was changed or posted again.", stage="Site publish")
+        site.update_blog_draft(bid, d, state["seo"])  # exactly the approved text, whatever wrote to the draft since
         url = site.publish_approved(bid, rv) or f"{s.site_base_url.rstrip('/')}/blog/{d.slug}"
     except (*_CROSS_ERRORS, ToolNotAllowed) as e:
         return fail(state, config, f"site publish failed: {type(e).__name__}: {e}", exc=e, stage="Site publish")

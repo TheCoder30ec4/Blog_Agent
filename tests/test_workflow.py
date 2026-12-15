@@ -40,7 +40,7 @@ class Harness:
         fake_mcp.responses.update(
             list_items=[{"slug": "old-post", "title": "Old"}],
             create_blog={"id": "b1"},
-            get_item={"id": "b1", "slug": "sample-flows"},
+            get_item={"id": "b1", "slug": "sample-flows", "published": False},
             publish_blog={"url": f"{SITE}/blog/sample-flows"},
         )
         self.site = WebsiteClient("http://mcp.test", "tok", transport=fake_mcp.transport)
@@ -431,9 +431,33 @@ def test_review_decision_records_approved_version(h):
 
 
 def test_existing_site_draft_with_same_slug_is_reused(h):
-    h.mcp.responses["list_items"] = [{"id": "x9", "slug": "sample-flows"}]
+    h.mcp.responses["list_items"] = [{"id": "x9", "slug": "sample-flows", "published": False}]
     h.to_review()
     assert "create_blog" not in h.mcp.names and h.state()["site_draft_id"] == "x9"
+
+
+@pytest.mark.parametrize("flag", [{"published": True}, {}])
+def test_live_post_with_same_slug_is_never_written(h, flag):
+    h.mcp.responses["list_items"] = [{"id": "live1", "slug": "sample-flows", **flag},
+                                     {"id": "live2", "slug": "sample-flows-2", "published": True}]
+    h.to_review()
+    assert not [a for n, a in h.mcp.calls if n == "update_blog"] and h.state()["draft"].slug == "sample-flows-3"
+    h.reply("stop")
+    assert "update_blog" not in h.mcp.names and "publish_blog" not in h.mcp.names
+
+
+def test_blog_already_live_is_not_published_or_crossposted_again(h):
+    h.to_review()
+    h.mcp.responses["get_item"] = {"id": "b1", "kind": "blogs", "published": True}
+    h.reply("approve")
+    assert "publish_blog" not in h.mcp.names and "update_blog" not in h.mcp.names and not h.devto
+
+
+def test_approved_text_is_saved_again_right_before_publish(h):
+    h.to_review()
+    h.reply("approve")
+    names = [n for n in h.mcp.names if n in ("update_blog", "publish_blog")]
+    assert names == ["update_blog", "publish_blog"]
 
 
 def test_raw_exception_text_never_sent_to_whatsapp(h, monkeypatch):
@@ -638,7 +662,7 @@ def test_redo_media_updates_site_and_devto_only_after_approve(h, monkeypatch):
     md = h.state()["draft"].markdown
     assert "evil.test" not in md and "{{" not in md and h.state()["draft"].hero_image == new.url
     h.reply("approve")
-    assert h.mcp.names.count("update_blog") == 1 and h.mcp.names.count("publish_blog") == 1
+    assert h.mcp.names[len(before):].count("update_blog") == 1 and h.mcp.names.count("publish_blog") == 1
     art, canon, d = h.devto_updates[0]
     assert art == "https://dev.to/x" and canon == f"{SITE}/blog/sample-flows" and "evil.test" not in d.markdown
     assert len(h.devto) == 1  # no second create
@@ -648,9 +672,10 @@ def test_redo_media_stop_changes_nothing(h, monkeypatch):
     from workflow import redo_media
 
     _published(h, monkeypatch)
+    n = h.mcp.names.count("update_blog")
     redo_media("t1", graph=h.graph, **h.inj)
     h.reply("stop")
-    assert h.mcp.names.count("update_blog") == 0 and not h.devto_updates
+    assert h.mcp.names.count("update_blog") == n and not h.devto_updates
 
 
 def test_redo_media_needs_published_thread(h):

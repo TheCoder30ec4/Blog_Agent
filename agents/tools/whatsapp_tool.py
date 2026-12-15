@@ -31,7 +31,7 @@ class Reply:
     choice: int | None = None
 
 
-_APPROVE = {"approve", "approved", "ok", "okay", "lgtm", "yes", "y", "👍"}
+_APPROVE = {"approve", "approved"}  # publishing needs the word itself: "ok" or "yes" may answer something else
 _STOP = {"stop", "cancel"}
 _CHANGES = re.compile(r"^(?:changes?|fix)\b\s*[:\-]?\s*(.+)$", re.I | re.S)
 _CHOOSE = re.compile(r"^(?:#|pick\s+#?|option\s+#?|choose\s+#?|repo\s+#?)?\s*([123])\.?$", re.I)

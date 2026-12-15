@@ -43,7 +43,9 @@ _SECRET = re.compile(r"(?i)\b((?:api[_-]?)?key=)[^&\s'\")]+|\b(Bearer\s+)[A-Za-z
 
 
 def redact(text: str) -> str:
-    return _SECRET.sub(lambda m: (m.group(1) or m.group(2)) + "***", text)
+    from agents.utils.redact import redact as by_value  # also the bare values of the configured secrets
+
+    return by_value(_SECRET.sub(lambda m: (m.group(1) or m.group(2)) + "***", text))
 
 
 class RedactFilter(logging.Filter):
@@ -251,6 +253,9 @@ def handle_message(text: str, action: str, args, graph, ch, waiting: Waiting | N
     word, rest = word.lower(), rest.strip()
     if waiting and _waiting_reply(text.strip(), word, rest, args, graph, ch, waiting):
         return
+    if waiting and waiting.current and word in ("new", "start", "post", "redo-media", "retry"):
+        ch.send_text(f"The older draft still waits. Answer it with 'resume {waiting.current} <reply>'.")
+        waiting.current = ""  # from here a plain "approve" can only mean the new run
     if word in ("new", "start", "post") and not (word == "post" and rest.lower() == "my work"):
         if word == "post" and not rest:
             ch.send_text("Usage: post <github url | link | topic>")
@@ -262,6 +267,7 @@ def handle_message(text: str, action: str, args, graph, ch, waiting: Waiting | N
         _post_my_work(args, graph, ch)
     elif word == "retry":
         _retry(rest.lower(), ch)
+        _drop_queued(ch, "while I was posting")  # a doubled "retry" must not post twice
     elif word == "redo-media":
         if rest:
             _redo(rest, graph, ch)
@@ -297,15 +303,25 @@ def _post_my_work(args, graph, ch) -> None:
 
 
 def _retry(network: str, ch) -> None:
-    """Try a post again only when it failed clearly before anything was clicked. Unconfirmed posts are never retried."""
+    """Try the newest post again if it failed before anything was clicked. An unconfirmed one needs the owner's word
+    ('retry x anyway') that it is not on the profile."""
+    network, _, word = network.partition(" ")
     if network not in SOCIAL:
         ch.send_text("Usage: retry x | retry linkedin")
         return
     store = get_store()
-    row = next((p for p in store.posts(status="failed") if p["network"] == network), None)
-    if not row:
+    row = next((p for p in store.posts(limit=500) if p["network"] == network), None)  # the newest only, never an older text
+    if row and row["status"] == "unconfirmed" and word != "anyway":
+        ch.send_text(f"I could not confirm this {network} post: {row['text'][:80]}…\nLook at your profile first. Only if it is NOT "
+                     f"there, send 'retry {network} anyway'.")
+        return
+    if row and row["status"] == "unconfirmed":
+        store.release_publish(row["run_id"], network)
+        store.save_post(row["run_id"], network, version=row["version"], text=row["text"], status="failed", url="")
+    elif not row or row["status"] != "failed":
         ch.send_text(f"Nothing to retry for {network}. (A post that could not be confirmed is never retried: look at your profile.)")
         return
+    ch.send_text(f"Trying the {network} post of run {row['run_id']} again (v{row['version']}): {row['text'][:80]}…")
     post = SocialPost(network=network, text=row["text"], version=row["version"])
     res = publish_social(post, approved_version=row["version"], run_id=row["run_id"], store=store)
     ch.send_text(f"{network}: {res.status} {res.url or res.note}".strip())
@@ -389,10 +405,18 @@ def _announce(graph, store, hub) -> Waiting:
         store.upsert_run(item["run_id"], title=item["title"], status="running", stage="review")
         hub.send_text(f"Waiting for you: \"{item['title']}\" draft v{item['version']}, run {item['run_id']}"
                       + (f", preview {item['preview']}" if item["preview"] else "") + ".")
+        for p in store.posts(run_id=item["run_id"], status="awaiting_review"):
+            if p["network"] in SOCIAL:  # the exact text again: it may never have arrived before the restart
+                hub.send_text(f"{p['network']} post v{p['version']} of run {item['run_id']}:\n\n{p['text']}")
     if w.items:
         extra = len(w.items) > 1
         hub.send_text(f"Reply approve / changes: ... / stop for {w.current}" + ("; for the others send 'resume <run> <reply>'." if extra else "."))
     return w
+
+
+def _drop_queued(ch, when: str) -> None:
+    if n := drain(ch):
+        ch.send_text(f"I ignored {n} message(s) sent {when}. Please send them again if you still want them.")
 
 
 def _is_review_text(text: str) -> bool:
@@ -405,8 +429,7 @@ def _resume_review(rid: str, text: str, args, graph, ch, waiting: Waiting) -> No
     from workflow import resume_pipeline
 
     w = waiting.items.pop(rid)
-    if waiting.current == rid:
-        waiting.current = ""
+    waiting.current = ""  # a leftover "approve" must never reach another draft
     inj = _inj(ch)
     with _tracked(graph, rid, w["title"], ch):
         drive(graph, rid, resume_pipeline(rid, text, graph=graph, **inj), **inj)
@@ -416,6 +439,8 @@ def _waiting_reply(text: str, word: str, rest: str, args, graph, ch, waiting: Wa
     """True when the message was a review reply for a run that was announced as waiting."""
     if word == "resume":
         rid, _, reply = rest.partition(" ")
+        if rid not in waiting.items:  # e.g. a review that timed out after the start
+            waiting.items.update({w["run_id"]: w for w in find_waiting(graph, get_store())})
         if rid in waiting.items and reply.strip():
             _resume_review(rid, reply.strip(), args, graph, ch, waiting)
         else:
@@ -446,6 +471,7 @@ def cmd_serve(args) -> None:
     hub.send_text(HELP)
     try:
         waiting = _announce(graph, store, hub)
+        _drop_queued(hub, "while I was starting")  # it can't be an answer to a draft announced just now
         while True:
             r = hub.wait_for_reply(60)
             if r is None:

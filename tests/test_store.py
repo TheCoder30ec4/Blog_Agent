@@ -135,7 +135,7 @@ def test_settings_defaults_and_numbers(monkeypatch):
     s = load_settings()
     assert (s.mirofish_bar, s.mirofish_agents, s.mirofish_rounds, s.mirofish_timeout_s) == (50, 10, 3, 900)
     assert (s.dashboard_host, s.dashboard_port, s.app_name, s.mirofish_url) == ("127.0.0.1", 8080, "MarketMe", "")
-    assert "dev.to" in s.research_hosts and len(s.research_hosts) == 6
+    assert "dev.to" in s.research_hosts and len(s.research_hosts) == 5
     monkeypatch.setenv("MIROFISH_ROUNDS", "abc")
     monkeypatch.setenv("DASHBOARD_PORT", "70000")
     monkeypatch.setenv("RESEARCH_SITES", " A.com , ,b.org")

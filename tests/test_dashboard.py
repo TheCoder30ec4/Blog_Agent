@@ -316,3 +316,20 @@ def test_overview_tokens_links_and_https(env, c, tmp_path, monkeypatch):
 def test_overview_is_first_tab(c):
     assert 'data-tab="overview"' in c.get("/").text
     assert 'location.hash.slice(1) || "overview"' in c.get("/static/app.js").text
+
+
+def test_sign_out_ends_the_cookie_and_login_body_is_capped(env):
+    """Audit: the old cookie stayed valid after sign out, and any size of body was read without sign-in."""
+    env.client.post("/login", data={"password": PW}, headers=HOST)
+    tok = env.client.cookies.get(sec.COOKIE)
+    env.client.post("/logout", headers=HOST)
+    env.client.cookies.clear()
+    env.client.cookies.set(sec.COOKIE, tok)
+    assert env.client.get("/api/runs").status_code == 401
+    env.client.cookies.clear()
+    assert env.client.post("/login", content=b"password=" + b"a" * 9000, headers=HOST).status_code == 413
+
+
+def test_right_password_takes_its_attempt_back(env):
+    for _ in range(sec.LIMIT_CLIENT + 3):
+        assert env.client.post("/login", data={"password": PW}, headers=HOST, follow_redirects=False).status_code == 303

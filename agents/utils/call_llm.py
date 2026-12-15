@@ -26,6 +26,7 @@ import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,11 @@ def _headers(session_id: str | None) -> dict[str, str]:
     }
 
 
+@lru_cache(maxsize=1)
+def _no_redirects() -> httpx.Client:
+    return httpx.Client(follow_redirects=False, timeout=300)
+
+
 def _chat(model: str, session_id: str | None, http_client: httpx.Client | None = None,
           effort: str | None = None) -> ChatOpenAI:
     s = get_settings()
@@ -91,8 +97,8 @@ def _chat(model: str, session_id: str | None, http_client: httpx.Client | None =
         kw["max_tokens"] = GROQ_MAX_TOKENS
         if effort:
             kw["reasoning_effort"] = effort
-    if http_client is not None:  # tests only (httpx.MockTransport); prod uses the SDK default
-        kw["http_client"] = http_client
+    # No redirects: the SDK default would carry the Cloudflare keys to another host.
+    kw["http_client"] = http_client or _no_redirects()
     return ChatOpenAI(
         base_url=s.llm_base_url,
         api_key=s.llm_api_key or "unset",

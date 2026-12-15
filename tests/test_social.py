@@ -141,7 +141,7 @@ def test_done_but_not_on_profile_is_unconfirmed(net):
 def test_clear_failure_releases_claim_and_allows_retry(net):
     p = approved(net_="linkedin")
     s = get_store()
-    b = net(Browser(post=BrowserResult(status="unavailable", reason="not started"), verify=seen("other")))
+    b = net(Browser(post=BrowserResult(status="unavailable", reason="not started: busy"), verify=seen("other")))
     assert st.publish_social(p, approved_version=1, run_id="r1", store=s).status == "failed"
     assert s.publish_claim("r1", "linkedin") is None
     b.post, b.verify = BrowserResult(status="done"), seen(p.text, link="https://www.linkedin.com/feed/update/1")
@@ -151,7 +151,7 @@ def test_clear_failure_releases_claim_and_allows_retry(net):
 
 def test_too_long_or_unverifiable_fails_before_claim(net, monkeypatch):
     s = get_store()
-    long = approved("word " * 700, "x")
+    long = approved("word " * 1400, "x")
     b = net(Browser(verify=seen()))
     assert st.publish_social(long, approved_version=1, run_id="r1", store=s).status == "failed"
     ok = approved("fine text")
@@ -170,9 +170,10 @@ def test_only_x_or_linkedin_https_urls_accepted(net):
 
 
 def test_composer_check_does_not_post(net):
-    b = net(Browser(verify=BrowserResult(status="done", data={"composer_text": "hi"})))
-    assert st.composer_check(SocialPost(network="x", text="hi")) == "hi"
-    assert b.n("post") == 0 and "Do NOT click Post" in b.tasks[0][2]
+    for status, want in (("done", "present"), ("blocked", "missing"), ("failed", "unknown")):
+        b = net(Browser(verify=BrowserResult(status=status, task_id="t", data={})))
+        assert st.composer_check(SocialPost(network="x", text="hi")) == want
+        assert b.n("post") == 0 and "never click Post" in b.tasks[0][2]
 
 
 # ---- whole runs on fakes ----
@@ -314,20 +315,19 @@ def test_mirofish_no_reactions_leaves_text_alone(run, monkeypatch):
     assert "no reactions, score not usable" in run.texts and [p.version for p in run.state()["social"]] == [1, 1]
 
 
-def test_mirofish_low_score_with_reactions_rewrites_once(run, monkeypatch):
+def test_mirofish_runs_once_per_run_and_never_changes_a_text(run, monkeypatch):
     calls = []
 
     def sim(text, **k):
-        calls.append(text)
-        better = "v2" in text
-        return SimReport(network=k["network"], status="done", score=70 if better else 10, passed=better, engaged=3, reactions=["meh"])
+        calls.append(k["network"])
+        return SimReport(network=k["network"], status="done", score=10, passed=False, agents=10, engaged=3, reactions=["meh"])
 
     monkeypatch.setattr("nodes.simulate_node.mirofish.simulate", sim)
-    monkeypatch.setattr("nodes.simulate_node.write_social", lambda *a, **k: SocialPost(
-        network=a[1], text=f"{a[1]} post v2", version=k["previous"].version + 1))
     _full(run)
-    assert [p.version for p in run.state()["social"]] == [2, 2]
-    assert "MiroFish 70/100" in run.texts
+    assert "MiroFish 10/100" in run.texts and "3 of 10" in run.texts and "advice only" in run.texts
+    assert [p.version for p in run.state()["social"]] == [1, 1]
+    run.reply("changes x: shorter")
+    assert calls == ["linkedin"]
 
 
 def test_old_checkpoint_without_networks_still_runs_the_blog_flow(run):
@@ -401,7 +401,7 @@ def test_retry_only_after_a_clear_failure(net, monkeypatch):
     s, ch = get_store(), Ch()
     s.save_post("r1", "x", version=1, text="hi there", status="unconfirmed")
     main._retry("x", ch)
-    assert "Nothing to retry" in ch.sent[-1]
+    assert "retry x anyway" in ch.sent[-1] and get_store().get_post("r1", "x")["status"] == "unconfirmed"
     s.save_post("r1", "x", version=1, text="hi there", status="failed")
     b = net(Browser(verify=seen("hi there")))
     main._retry("x", ch)
@@ -468,7 +468,9 @@ def test_started_task_not_on_profile_is_not_proof(net):
     assert b.n() == 1
     p2 = approved("second post", net_="linkedin")
     net(Browser(post=BrowserResult(status="done", task_id="t1", data={"posted": False}), verify=seen("other")))
-    assert st.publish_social(p2, approved_version=1, run_id="r1", store=get_store()).status == "failed"
+    # the page reader cannot see the composer, so its "posted": false must not open the way to a second post
+    assert st.publish_social(p2, approved_version=1, run_id="r1", store=get_store()).status == "unconfirmed"
+    assert get_store().publish_claim("r1", "linkedin")
 
 
 def test_text_with_goal_delimiters_refused_and_quotes_cleaned(net):
@@ -477,7 +479,8 @@ def test_text_with_goal_delimiters_refused_and_quotes_cleaned(net):
     b = net(Browser(verify=seen()))
     assert st.publish_social(bad, approved_version=1, run_id="r1", store=s).status == "failed" and not b.tasks
     g = st.post_goal("x", 'He said "hi"\nthere "friend"')
-    assert 'starts with the words "He said hi there' in g and 'friend""' not in g
+    assert 'starts with "He said hi there friend"' in g and len(g) < 600
+    assert "audience" not in g and 'other than "Anyone"' in st.post_goal("linkedin", "hi")
 
 
 def test_changes_for_a_skipped_network_brings_it_back(run):
@@ -520,3 +523,69 @@ def test_posted_false_with_empty_profile_is_unconfirmed(net):
     p = approved()
     net(Browser(post=BrowserResult(status="done", task_id="t1", data={"posted": False}), verify=seen()))
     assert st.publish_social(p, approved_version=1, run_id="r1", store=get_store()).status == "unconfirmed"
+
+
+def test_retry_takes_the_newest_post_only_and_unconfirmed_needs_the_owners_word(net, monkeypatch):
+    import main
+
+    s, sent = get_store(), []
+    ch = type("C", (), {"send_text": lambda self, t: sent.append(t)})()
+    for rid, status in (("old", "failed"), ("new", "unconfirmed")):
+        s.save_post(rid, "x", version=1, text=f"text {rid}", status=status)
+    s.claim_publish("new", "x", 1)
+    b = net(Browser(verify=seen("text new")))
+    main._retry("x", ch)
+    assert not b.tasks and "retry x anyway" in sent[-1]
+    main._retry("x anyway", ch)
+    assert b.n("post") == 1 and s.get_post("new", "x")["status"] == "posted" and s.get_post("old", "x")["status"] == "failed"
+    main._retry("x", ch)
+    assert b.n("post") == 1 and "Nothing to retry" in sent[-1]
+
+
+def test_new_address_reaches_the_posts_and_voids_earlier_approvals(run):
+    """Audit N3 and N5: another live post takes the address after 'approve blog'."""
+    _full(run)
+    run.reply("approve blog")
+    run.mcp.responses["list_items"] = [{"id": "other", "slug": "sample-flows", "published": True}]
+    run.reply("changes x: shorter")
+    s = run.state()
+    assert s["draft"].slug == "sample-flows-2" and all(p.link.endswith("/sample-flows-2") and p.link in p.text for p in s["social"])
+    assert (s.get("approvals") or {}).get("blog") != s["draft"].version and "publish_blog" not in run.mcp.names
+
+
+def test_redo_media_of_a_package_run_updates_the_blog_and_posts_nothing(run):
+    """Audit N7: it reported 'Done' without updating the site and sent an earlier failed post."""
+    from workflow import redo_media
+
+    _full(run)
+    run.reply("approve")
+    posts, updates = len(run.pub.calls), run.mcp.names.count("update_blog")
+    redo_media("t1", graph=run.graph, **run.inj)
+    run.reply("approve")
+    assert run.mcp.names.count("update_blog") == updates + 1 and len(run.pub.calls) == posts and "Updated:" in run.texts
+
+
+@pytest.mark.parametrize("bad", ["not_json", "no_task_id", "odd_status", "crash", "refused", "auth"])
+def test_unusable_start_reply_never_opens_a_second_post(net, monkeypatch, bad):
+    """Audit B1: the agent may have started the post although its reply is useless."""
+    import main
+    from agents.tools import browser_tool as bt
+
+    net(bt.run_task)
+    starts, sent = [], []
+
+    def call(tool, args):
+        if tool == "browser_task_run" and "intent/post" in args["url"]:
+            starts.append(1)
+            if bad == "crash":
+                raise KeyError("x")
+            if bad in ("not_json", "refused", "auth"):
+                raise bt.BrowserError({"not_json": "schema"}.get(bad, bad), "x")
+            return {"finished": False} if bad == "no_task_id" else {"finished": True, "status": "weird"}
+        return {"finished": True, "task_id": "v", "status": "done", "data": {"posts": [{"text": "older", "link": None}]}}
+
+    monkeypatch.setattr(bt, "_call", call)
+    p = approved("Hello there friends")
+    assert st.publish_social(p, approved_version=1, run_id="r1", store=get_store()).status == "unconfirmed"
+    main._retry("x", type("C", (), {"send_text": lambda self, t: sent.append(t)})())
+    assert len(starts) == 1 and "retry x anyway" in sent[-1]

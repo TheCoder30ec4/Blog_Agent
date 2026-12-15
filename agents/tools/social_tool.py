@@ -20,7 +20,6 @@ GOAL_MAX = browser_tool.GOAL_MAX
 URL_MAX = 7000
 _HANDLE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 _HOSTS = {"x": ("x.com", "www.x.com"), "linkedin": ("www.linkedin.com", "linkedin.com")}
-_UNSURE = re.compile(r"may have started|unknown|already|in progress|timed out|timeout", re.I)
 _URL = re.compile(r"https?://\S+")
 _NAMES = {"x": "X", "linkedin": "LinkedIn"}
 
@@ -38,14 +37,13 @@ def _edge(text: str, n: int = 6) -> tuple[str, str]:
 
 
 def post_goal(network: str, text: str) -> str:
-    first, last = _edge(" ".join(text.replace('"', " ").split()))
-    aud = "Anyone" if network == "linkedin" else "Everyone"
+    """Short on purpose: the hosted planner rejects long goals. It sees the editor; its page reader does not (pop-up)."""
+    first, _ = _edge(" ".join(text.replace('"', " ").split()))
+    aud = ' If the editor shows an audience other than "Anyone", finish as blocked.' if network == "linkedin" else ""
     return (
-        f"The {_NAMES[network]} post composer is open and should already contain the post text. Check that the text starts "
-        f'with the words "{first}" and ends with the words "{last}". Do not edit it. Only if the composer is empty, '
-        f"enter exactly this text and nothing else: <<<{text}>>>. Make sure the audience is {aud}. Click the Post button "
-        "once. Never click anything else and never post a second time. When finished return JSON "
-        '{"posted": true or false, "post_url": the address of the new post or null}.'
+        f'The {_NAMES[network]} post editor is open and already holds a post that starts with "{first}". If that text is not '
+        f"there after one wait, finish as blocked.{aud} Otherwise click the Post button once and finish as done. "
+        "Never type anything, never click anything else and never post a second time."
     )
 
 
@@ -108,7 +106,9 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
     net = post.network
     row = store.get_post(run_id, net)
 
-    def refuse(note: str) -> SocialResult:  # nothing claimed, nothing sent
+    def refuse(note: str, save: bool = False) -> SocialResult:  # nothing claimed, nothing sent
+        if save:  # so "retry" means this post, not an older one
+            _save(store, run_id, post, "failed")
         return SocialResult(network=net, status="failed", note=note)
 
     if approved_version is None or approved_version != post.version:
@@ -120,20 +120,20 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
     if not row or row["status"] not in ("approved", "failed") or row["version"] != post.version or row["text"] != post.text:
         return refuse("the text is not the approved text")
     if "<<<" in post.text or ">>>" in post.text:
-        return refuse("the text contains <<< or >>>, which the browser instructions use; please reword")
+        return refuse("the text contains <<< or >>>, which the browser instructions use; please reword", save=True)
     url, goal, prof = start_url(net, post.text), post_goal(net, post.text), profile_url(net)
     if len(url) > URL_MAX or len(goal) > GOAL_MAX:
-        return refuse("the post is too long to hand to the browser agent safely")
+        return refuse("the post is too long to hand to the browser agent safely", save=True)
     if not prof:
-        return refuse(f"cannot verify: set {'X_HANDLE' if net == 'x' else 'LINKEDIN_PROFILE_URL'} first")
+        return refuse(f"cannot verify: set {'X_HANDLE' if net == 'x' else 'LINKEDIN_PROFILE_URL'} first", save=True)
     if not browser_tool.configured():
-        return refuse("the browser agent is not configured")
+        return refuse("the browser agent is not configured", save=True)
     if not store.claim_publish(run_id, net, post.version):
         return _finish(store, run_id, post, "unconfirmed", note="a post attempt was already started; check the profile")
     _save(store, run_id, post, "publishing")
     res = browser_tool.run_task(url, goal, allowed_hosts=_HOSTS[net], purpose="post", max_steps=25, run_id=run_id)
-    never_started = res.status in ("blocked", "unavailable") and not res.task_id and not _UNSURE.search(f"{res.reason} {res.error}")
-    said_no = res.ok and isinstance(res.data, dict) and res.data.get("posted") is False
+    # Only a known "nothing was sent" opens the way to a retry; any other reply may hide a post.
+    never_started = not res.task_id and res.reason.startswith(browser_tool.NOT_STARTED)
     chk = browser_tool.run_task(prof, verify_goal(net), allowed_hosts=_HOSTS[net], purpose="verify", max_steps=15,
                                 run_id=run_id)
     posts = _seen(chk) if chk.ok else None
@@ -142,19 +142,18 @@ def publish_social(post: SocialPost, *, approved_version: int | None, run_id: st
         for p in posts:
             if norm(str(p.get("text", ""))) == want:
                 return _finish(store, run_id, post, "posted", safe_url(p.get("link"), net))
-    if never_started or (said_no and bool(posts)):  # a late profile refresh proves nothing otherwise
+    if never_started:  # anything else may have clicked Post: a missing post on the profile proves nothing
         store.release_publish(run_id, net)
         return _finish(store, run_id, post, "failed", note="the browser agent could not post; you can say retry")
     return _finish(store, run_id, post, "unconfirmed", note="could not confirm the post; please look at your profile")
 
 
 def composer_check(post: SocialPost, run_id: str = "") -> str:
-    """Open the prefilled composer and read its text. Does NOT click Post. For a supervised test."""
-    net = post.network
-    goal = (
-        f"The {_NAMES[net]} post composer is open. Do NOT click Post and do not type anything. Return JSON "
-        '{"composer_text": the exact text currently in the composer}.'
-    )
-    res = browser_tool.run_task(start_url(net, post.text), goal, allowed_hosts=_HOSTS[net], purpose="verify", run_id=run_id)
-    d = res.data
-    return str(d.get("composer_text", "")) if res.ok and isinstance(d, dict) else ""
+    """Open the prefilled composer and check its text is there. Does NOT click Post. For a supervised test.
+    Returns "present", "missing" or "unknown"; the planner's status decides, the page reader cannot see pop-ups."""
+    first, _ = _edge(" ".join(post.text.replace('"', " ").split()))
+    goal = (f'Look for a text box on this page whose content starts with "{first}". If it is there, finish as done. If it is '
+            "not there after one wait, finish as blocked. Read only: never type and never click Post.")
+    res = browser_tool.run_task(start_url(post.network, post.text), goal, allowed_hosts=_HOSTS[post.network],
+                                purpose="verify", max_steps=8, run_id=run_id)
+    return "present" if res.ok else "missing" if res.status == "blocked" and res.task_id else "unknown"

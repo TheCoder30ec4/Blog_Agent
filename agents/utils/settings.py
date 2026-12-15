@@ -11,7 +11,7 @@ from dotenv import dotenv_values
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_RESEARCH_SITES = "news.ycombinator.com,www.reddit.com,dev.to,github.com,x.com,www.linkedin.com"
+DEFAULT_RESEARCH_SITES = "news.ycombinator.com,dev.to,github.com,www.linkedin.com,x.com"
 
 
 def _s(env: str, default: str = "", *, secret: bool = False):

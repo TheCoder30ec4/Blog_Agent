@@ -13,12 +13,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from agents.utils.redact import redact
+from dashboard import overview
 
 log = logging.getLogger(__name__)
 
 SYSTEM = """You are MarketMe's status assistant, chatting with the owner on WhatsApp or a dashboard.
 Answer ONLY from the snapshot inside <snapshot>. Short, plain, WhatsApp style: a few lines, no tables.
 If the snapshot does not hold the answer, say you do not know that.
+"published" is the full list of live posts with links; "drafts" holds only recent drafts and their state.
+"configured" means the settings exist, not that it works: call the browser agent working only if its last task is done.
+A run in stage "review" is waiting for the owner, not working. Plain text only, no ** or other markup.
 You are read only. You cannot approve, publish, retry, start, stop or change anything. If the owner
 wants that, tell them the command: 'new <url|topic>', 'post <url|topic>', 'post my work', 'retry x|linkedin',
 'redo-media <thread>', or during a review 'approve', 'changes: ...', 'stop'.
@@ -71,6 +75,8 @@ def snapshot(store, settings, wa_state: str = "off", runs_dir: Path | None = Non
     posts = [{"run": _cut(p["run_id"], 40), "network": p["network"], "status": p["status"], "version": p["version"],
               "title": _cut(p["title"], 80), "url": _cut(p["url"], 200) if str(p["url"]).startswith("https://") else ""}
              for p in store.posts(limit=20)]
+    published = [{"network": x["network"], "title": _cut(x["title"], 80), "url": _cut(x["url"], 200), "date": x["date"],
+                  "confirmed": x["confirmed"]} for x in overview.links(store, runs_dir)[:30]]
     tasks = [{"purpose": _cut(t["purpose"], 40), "url": _cut(t["url"], 120), "status": t["status"],
               "cost_usd": t["cost_usd"], "started": t["started"]} for t in store.browser_tasks(6)]
     sims = [{"run": _cut(s["run_id"], 40), "network": s["network"]} for s in store.sims(limit=4)]
@@ -78,11 +84,12 @@ def snapshot(store, settings, wa_state: str = "off", runs_dir: Path | None = Non
             for lvl in ("error", "warn") for e in store.events(level=lvl, limit=5, newest=True)]
     return {
         "now_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-        "runs": runs, "posts": posts, "browser_tasks": tasks, "simulations": sims, "recent_problems": logs,
-        "waiting_for_owner": [f"{p['network']} v{p['version']} of run {p['run']}" for p in posts
-                              if p["status"] == "awaiting_review"],
+        "runs": runs, "drafts": [p for p in posts if p["status"] != "published"], "published": published, "browser_tasks": tasks, "simulations": sims, "recent_problems": logs,
+        "waiting_for_owner": [f"{a['network']}{' v' + str(a['version']) if a['version'] else ''} of run {_cut(a['run_id'], 40)}"
+                              for a in overview.awaiting(store.posts(limit=500), store.runs(50))],
         "whatsapp": wa_state,
-        "browser_agent": "configured" if settings.browser_mcp_url else "not configured",
+        "browser_agent": "not configured" if not settings.browser_mcp_url else
+                         f"configured, last task {tasks[0]['status']}" if tasks else "configured, no task has run yet",
         "mirofish": "configured" if settings.mirofish_url else "not configured",
         "llm_provider": settings.llm_provider,
         "tokens": _tokens(runs_dir),
@@ -92,7 +99,7 @@ def snapshot(store, settings, wa_state: str = "off", runs_dir: Path | None = Non
 def plain(snap: dict) -> str:
     """Status text built by code alone: used when the model is down and for the 'status' command."""
     runs = snap["runs"]
-    busy = [r for r in runs if r["status"] == "running"]
+    busy = [r for r in runs if r["status"] == "running" and "review" not in r["stage"]]
     failed = [r for r in runs if r["status"] == "failed"]
     out = [f"WhatsApp: {snap['whatsapp']}. Browser agent: {snap['browser_agent']}. MiroFish: {snap['mirofish']}."]
     out.append("Running: " + ("; ".join(f"{r['title'] or r['id']} ({r['stage']})" for r in busy) or "nothing") + ".")
@@ -103,7 +110,7 @@ def plain(snap: dict) -> str:
     live = [t for t in snap["browser_tasks"] if t["status"] == "running"]
     if live:
         out.append("Browser task: " + "; ".join(f"{t['purpose']} {t['url']}" for t in live) + ".")
-    done = [f"{p['network']}: {p['url']}" for p in snap["posts"] if p["status"] == "published" and p["url"]][:4]
+    done = [f"{p['network']}: {p['url']}" for p in snap["published"] if p["confirmed"] and p["url"]][:4]
     if done:
         out.append("Published: " + "; ".join(done) + ".")
     t = snap["tokens"]
@@ -124,7 +131,7 @@ def answer(question: str, history: list[dict], store, settings, wa_state: str = 
         if llm is None:
             from agents.utils import call_llm
             llm = call_llm.complete
-        text = redact(str(llm(prompt, session_id="assistant", system=SYSTEM)).strip())
+        text = redact(str(llm(prompt, session_id="assistant", system=SYSTEM)).replace("**", "").strip())
         if text:
             return text[:1500]
     except Exception as e:  # noqa: BLE001  the model can fail in many ways; the owner still gets status

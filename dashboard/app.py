@@ -102,8 +102,11 @@ def create_app(hub, store, settings) -> Starlette:
     def secure(req: Request) -> bool:
         return public.startswith("https://") or req.url.scheme == "https"
 
+    signed_out: set[str] = set()  # cookies ended by sign out; a restart forgets them, they expire on their own
+
     def authed(req: Request) -> bool:
-        return sec.check_token(key, req.cookies.get(sec.COOKIE))
+        token = req.cookies.get(sec.COOKIE)
+        return token not in signed_out and sec.check_token(key, token)
 
     def client_keys(req: Request) -> list[str]:
         keys = [f"ip:{req.client.host if req.client else '?'}"]
@@ -142,13 +145,19 @@ def create_app(hub, store, settings) -> Starlette:
             r.status_code = 429
             r.headers["Retry-After"] = str(sec.WINDOW_S)
             return r
-        form = parse_qs((await req.body())[:4096].decode("utf-8", "replace"))
+        limiter.fail(keys)  # counted before any wait, so parallel tries cannot slip past the limit
+        raw = b""
+        async for chunk in req.stream():
+            raw += chunk
+            if len(raw) > 4096:
+                return Response("too large", status_code=413)
+        form = parse_qs(raw.decode("utf-8", "replace"))
         given = (form.get("password") or [""])[0]
         if not (password and len(password) >= 16 and hmac.compare_digest(given.encode(), password.encode())):
-            limiter.fail(keys)
             r = _login_html(name, "Wrong password.")
             r.status_code = 401
             return r
+        limiter.forgive(keys)
         r = RedirectResponse("/", status_code=303)
         r.set_cookie(sec.COOKIE, sec.make_token(key), max_age=sec.SESSION_TTL_S, httponly=True,
                      samesite="strict", secure=secure(req), path="/")
@@ -157,6 +166,8 @@ def create_app(hub, store, settings) -> Starlette:
     async def logout(req: Request):
         if not same_origin(req):
             return Response("cross-origin write refused", status_code=403)
+        if authed(req):
+            signed_out.add(req.cookies[sec.COOKIE])
         r = RedirectResponse("/login", status_code=303)
         r.delete_cookie(sec.COOKIE, path="/")
         return r

@@ -117,6 +117,15 @@ def links(store, runs_dir: Path) -> list[dict]:
     return sorted(out, key=lambda x: (x["confirmed"], x["date"]), reverse=True)
 
 
+def awaiting(posts: list[dict], runs: list[dict]) -> list[dict]:
+    """Posts awaiting review, plus runs paused at a review whose draft is older than the post table."""
+    out = [{"run_id": p["run_id"], "network": p["network"], "version": p["version"]}
+           for p in posts if p["status"] == "awaiting_review"]
+    have = {a["run_id"] for a in out}
+    return out + [{"run_id": r["run_id"], "network": "draft", "version": None} for r in runs
+                  if r["status"] == "running" and "review" in str(r["stage"]) and r["run_id"] not in have]
+
+
 def overview(store, runs_dir: Path) -> dict:
     posts = store.posts(limit=500)
     pub: dict[str, int] = defaultdict(int)
@@ -129,8 +138,7 @@ def overview(store, runs_dir: Path) -> dict:
     return {
         "tokens": tokens(runs_dir), "links": ls[:200], "published": dict(pub),
         "running": sum(r["status"] == "running" for r in runs),
-        "awaiting": [{"run_id": p["run_id"], "network": p["network"], "version": p["version"]}
-                     for p in posts if p["status"] == "awaiting_review"],
+        "awaiting": awaiting(posts, runs),
         "browser_cost_usd": round(sum(t["cost_usd"] or 0 for t in tasks), 4),
         "runs": [{"run_id": r["run_id"], "title": r["title"], "status": r["status"], "stage": r["stage"],
                   "updated": r["updated"]} for r in runs[:15]],
