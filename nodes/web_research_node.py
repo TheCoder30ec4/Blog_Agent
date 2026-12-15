@@ -6,7 +6,6 @@ import httpx
 
 from agents.research_agent import research_topic as synthesize
 from agents.tools.web_research_tool import research_topic as fetch_web
-from agents.tools.web_research_tool import take_extras
 from contracts import BlogState, Chapter, PocketFlowResult, WebResearch
 
 from ._common import fail, llm_guard, say, sid
@@ -30,9 +29,9 @@ def web_research_node(state: BlogState, config) -> dict:
             return fail(state, config, f"web research failed: {type(e).__name__}: {e}", exc=e, stage="Web research")
         if not web.pages:
             return fail(state, config, "web research found no pages", notify="❌ Web research found nothing usable. Try another link or topic.")
-    notes, talk = take_extras(web.query)
-    for n in notes:
-        say(config, f"🌐 {n}")
+        for n in getattr(web, "notes", []):
+            say(config, f"🌐 {n}")
+    talk = getattr(web, "talk", "")
     brief = synthesize(web, session_id=sid(state), **({"talk": talk} if talk else {}))
     say(config, f"💡 Topic: {brief.chosen.title} ({len(web.pages)} sources)")
     return {"web_research": web, "research": brief, "pocketflow": pseudo_pocketflow(web), "status": "research"}

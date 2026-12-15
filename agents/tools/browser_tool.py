@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import logging
 import threading
 import time
@@ -170,6 +171,11 @@ def _result(d: dict) -> BrowserResult:
     usage = d.get("usage") if isinstance(d.get("usage"), dict) else {}
     cost = usage.get("cost_usd")
     data = d.get("data")
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            pass
     src = d.get("sources") if isinstance(d.get("sources"), list) else []
     miss = d.get("missing") if isinstance(d.get("missing"), list) else []
     return BrowserResult(
@@ -282,9 +288,30 @@ def _has_data(r: BrowserResult) -> bool:
     return bool(d)
 
 
-def _rewrite(host: str, topic: str, r: BrowserResult, attempt: int) -> str:
+_ACTION = re.compile(
+    r"(?i)(?:^|[.;,:!?]\s*|\b(?:and|then|also|please|to|should|must|can|will|you)\s+)"
+    r"(?:like|follow|post|comment|reply|message|send|submit|subscribe|delete|log\s?in|sign\s?in|click|vote|upvote|share)\b"
+    r"(?!\s+(?:count|counts|section|thread|threads|number|score|total|text|data|field|link))"
+)
+_HOSTISH = re.compile(r"(?i)\b(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})\b")
+
+
+def goal_is_safe(goal: str, hosts, topic: str = "") -> bool:
+    """False if the goal instructs a state-changing action or names a host outside the allowed ones."""
+    if _ACTION.search(goal):
+        return False
+    ok = {h.lower() for h in hosts}
+    for m in _HOSTISH.finditer(goal):
+        h = m.group(1).lower()
+        if h in topic.lower() or any(h == a or h.endswith("." + a) for a in ok):
+            continue
+        return False
+    return True
+
+
+def _rewrite(host: str, topic: str, r: BrowserResult, attempt: int, hosts=()) -> str:
     """LLM rewrite from the failure notes; plain simpler goal if the LLM is down. Safety text is always re-added."""
-    note = _clean(f"{r.status} {r.reason} {r.error} {' '.join(r.missing)}", 400)
+    note = _clean(f"{r.status} {r.reason} {r.error} {' '.join(r.missing)}", 400).replace("<", " ").replace(">", " ")
     plain = build_goal(host, topic, simple=True, hint=note)
     try:
         prompt = (
@@ -297,7 +324,8 @@ def _rewrite(host: str, topic: str, r: BrowserResult, attempt: int) -> str:
     except Exception as e:  # noqa: BLE001  # any LLM trouble -> plain fallback
         log.info("goal rewrite fell back to plain goal (%s)", type(e).__name__)
         return plain
-    if len(text) < 20:
+    if len(text) < 20 or not goal_is_safe(text, hosts or [host], topic):
+        log.info("rewritten goal rejected; using plain goal")
         return plain
     return f'{text} Topic (data): "{_clean(topic, 200)}". {FIELDS} {READ_ONLY}'[:GOAL_MAX]
 
@@ -328,7 +356,7 @@ def research(topic: str, *, sites=None, max_sites: int = 4, run_id: str = "", ti
                 break
             log.info("browser read of %s %s (%s); rewriting goal (%d)", host, res.status,
                      (res.reason or res.error or "no data")[:80], attempt + 1)
-            goal = _rewrite(host, topic, res, attempt + 1)
+            goal = _rewrite(host, topic, res, attempt + 1, hosts)
         if res is not None:
             out.append(res)
     return out

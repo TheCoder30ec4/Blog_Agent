@@ -176,22 +176,18 @@ def _safe_fetch(url: str) -> WebPage | None:
         return None
 
 
-_LOGIN_HOSTS = _X_HOSTS | {"linkedin.com", "www.linkedin.com"}
 MIN_TEXT = 400
-_extras: dict[str, dict] = {}  # query -> {"notes": [...], "talk": str}; WebResearch has no room for them
 
 
-def take_extras(query: str) -> tuple[list[str], str]:
-    """Owner notices (returned once) and the model-read browser context for this query."""
-    e = _extras.get(query) or {}
-    notes, e["notes"] = e.get("notes", []), []
-    return notes, e.get("talk", "")
+class BrowserWebResearch(WebResearch):
+    """WebResearch plus owner notices and model-read browser context (per call, never shared)."""
+
+    notes: list[str] = []
+    talk: str = ""
 
 
-def _extra(query: str) -> dict:
-    if len(_extras) > 8:
-        _extras.pop(next(iter(_extras)))
-    return _extras.setdefault(query, {"notes": [], "talk": ""})
+def _login_host(h: str) -> bool:
+    return h in _X_HOSTS or any(h == d or h.endswith("." + d) for d in ("linkedin.com", "x.com", "twitter.com"))
 
 
 def _items(results) -> list[dict]:
@@ -219,7 +215,7 @@ def _browser_links(results) -> list[str]:
     for x in _items(results):
         u = str(x.get("link") or "").strip()
         h = (urlparse(u).hostname or "").lower()
-        if u.startswith(("http://", "https://")) and h not in _LOGIN_HOSTS and u not in seen:
+        if u.startswith(("http://", "https://")) and not _login_host(h) and u not in seen:
             seen.append(u)
     return seen
 
@@ -257,8 +253,8 @@ def repo_talk(topic: str, run_id: str = "") -> str:
         return ""
 
 
-def _topic_research(query: str, res: WebResearch) -> None:
-    ex, results = _extra(query), []
+def _topic_research(query: str, res: BrowserWebResearch) -> None:
+    ex, results = {"notes": res.notes, "talk": ""}, []
     if _use_browser():
         from agents.tools import browser_tool
 
@@ -272,7 +268,7 @@ def _topic_research(query: str, res: WebResearch) -> None:
     else:
         ex["notes"].append("Browser agent not available: using normal web search.")
     if results:
-        ex["talk"] = format_talk(results)
+        res.talk = format_talk(results)
         for u in _browser_links(results)[:5]:
             if pg := _safe_fetch(u):
                 res.pages.append(pg)
@@ -294,7 +290,7 @@ def _topic_research(query: str, res: WebResearch) -> None:
 
 def research_topic(source: Source) -> WebResearch:
     query = source.url or source.text
-    res = WebResearch(query=query)
+    res = BrowserWebResearch(query=query, notes=[])
     if source.url:
         first = _safe_fetch(source.url)
         if (first is None or len(first.text) < MIN_TEXT) and _use_browser():
