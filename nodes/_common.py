@@ -30,6 +30,11 @@ class FlowState(BlogState, total=False):
     redo_media: bool  # rebuild media of a published post; publish = update in place
     media_retried: bool  # seo sent the run back to media once
     engagement: Any  # EngagementReport from the last reflect round
+    approvals: dict  # network -> version the owner approved
+    skipped: list  # networks the owner skipped
+    social_redo: dict  # network -> the owner's feedback for a rewrite
+    shown: dict  # network -> version already sent for review
+    sim_done: dict  # network -> version already simulated
 
 END_STATUSES = frozenset({"failed", "stopped", "dry_run", "published"})
 
