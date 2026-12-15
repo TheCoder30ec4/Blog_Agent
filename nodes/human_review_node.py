@@ -25,6 +25,8 @@ from agents.utils.store import get_store
 from contracts import BlogState, FeedbackRoute, ReviewDecision, Source
 
 from ._common import engagement_line, fail, say, sid, website
+from .simulate_node import sim_line
+from .social_node import HELP, LABEL, after_package, nets, package_review_node, versions
 from .fact_check_node import fact_line
 from .media_node import image_urls
 
@@ -44,6 +46,8 @@ def _topic_path(state: BlogState) -> bool:
 
 
 def review_save_node(state: BlogState, config) -> dict:
+    if not state.get("draft"):  # social-only run: no blog
+        return {"status": "draft_saved"}
     d, seo = state["draft"], state["seo"]
     if state.get("redo_media"):  # live post: nothing is written to the site before approve
         return {"status": "draft_saved"}
@@ -63,7 +67,9 @@ def review_save_node(state: BlogState, config) -> dict:
 
 def record_variety(state: BlogState) -> None:
     """Remember the pictures and style of the draft the owner is about to see. Never fails the run."""
-    d, rid = state["draft"], sid(state)
+    d, rid = state.get("draft"), sid(state)
+    if not d:
+        return
     kinds = {m.url: m for m in state.get("media", [])}
     try:
         store = get_store()
@@ -79,6 +85,8 @@ def record_variety(state: BlogState) -> None:
 
 
 def review_prepare_node(state: BlogState, config) -> dict:
+    if state.get("networks"):
+        return package_prepare(state, config)
     d, seo = state["draft"], state["seo"]
     record_variety(state)
     preview = create_preview(d, seo, state.get("media", []), sid(state), token=get_settings().github_token or None)
@@ -94,7 +102,41 @@ def review_prepare_node(state: BlogState, config) -> dict:
     return {"preview_url": preview, "status": "awaiting_review"}
 
 
+def package_prepare(state: BlogState, config) -> dict:
+    """One message for the blog (as before) and one per network, so the exact text is visible. Posts go to the store."""
+    store, rid, cur = get_store(), sid(state), versions(state)
+    shown, ap, sk = dict(state.get("shown") or {}), state.get("approvals") or {}, state.get("skipped") or []
+    sims = {r.network: r for r in state.get("sims") or []}
+    d, preview = state.get("draft"), state.get("preview_url", "")
+    record_variety(state)
+    try:
+        if d and "blog" in nets(state) and "blog" not in sk and shown.get("blog") != d.version:
+            seo, crit, eng = state["seo"], state.get("critique"), state.get("engagement")
+            preview = create_preview(d, seo, state.get("media", []), rid, token=get_settings().github_token or None)
+            say(config, f"📝 Blog draft v{d.version} ready for review: {d.title}\n{preview}\n"
+                f"Will be published at {get_settings().site_base_url.rstrip('/')}/blog/{d.slug}\n"
+                f"SEO {seo.score}/100 | Critic {f'{crit.score}/10' if crit else 'n/a'}\n"
+                + (f"{engagement_line(eng)}\n" if eng else "") + f"{sim_line(sims.get('blog'))}\n"
+                + (f"{facts}\n" if (facts := fact_line(state.get("fact_check"), details=True)) else "").rstrip("\n"))
+            store.save_post(rid, "blog", version=d.version, text=d.markdown, status="awaiting_review", title=d.title,
+                            preview_url=preview, sim=sims.get("blog"))
+            shown["blog"] = d.version
+        for p in state.get("social") or []:
+            if p.network in sk or shown.get(p.network) == p.version:
+                continue
+            say(config, f"{LABEL[p.network]} post v{p.version} ({sim_line(sims.get(p.network))}):\n\n{p.text}")
+            store.save_post(rid, p.network, version=p.version, text=p.text, status="awaiting_review", sim=sims.get(p.network))
+            shown[p.network] = p.version
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, httpx.HTTPError) as e:
+        return fail(state, config, f"preparing the review failed: {type(e).__name__}", exc=e, stage="Preparing the review")
+    left = [LABEL[n] for n in nets(state) if n not in sk and ap.get(n) != cur.get(n)]
+    say(config, f"Waiting for: {', '.join(left)}. {HELP}")
+    return {"shown": shown, "preview_url": preview, "status": "awaiting_review"}
+
+
 def human_review_node(state: BlogState, config) -> dict:
+    if state.get("networks"):
+        return package_review_node(state, config)
     ver = state["draft"].version
     payload = {"kind": "review", "draft_version": ver, "site_draft_id": state.get("site_draft_id", ""),
                "preview_url": state.get("preview_url", "")}
@@ -125,6 +167,10 @@ def human_review_node(state: BlogState, config) -> dict:
 
 
 def after_review(state: BlogState) -> str:
+    return after_package(state) if state.get("networks") else blog_after_review(state)
+
+
+def blog_after_review(state: BlogState) -> str:
     if state["review"].action != "changes":
         return {"approve": "publish"}.get(state["review"].action, "end")
     route = state.get("feedback_route")

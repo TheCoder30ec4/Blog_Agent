@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import math
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 
@@ -161,3 +161,32 @@ def rank_repos(
             cand.reasons = _reasons(cand, now)
     top.sort(key=lambda x: (-x.score, x.full_name))
     return top[:top_n]
+
+
+def recent_public_repos(owner: str, token: str | None, days: int = 7, limit: int = 3) -> list[RepoCandidate]:
+    """The owner's PUBLIC, non-fork repos with commits in the last `days` days, newest first. Private ones are never used.
+
+    Raises httpx.HTTPStatusError if the owner listing fails.
+    """
+    if not _OWNER_RE.fullmatch(owner):
+        raise ValueError(f"invalid GitHub owner: {owner!r}")
+    now = datetime.now(UTC)
+    since = (now - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out: list[RepoCandidate] = []
+    with _client(token) as c:
+        for d in _list_repos(c, owner):
+            if d.get("private") is not False or d.get("fork") or d.get("archived") or d["name"].lower() == owner.lower():
+                continue  # `private` must be explicitly false
+            age = _days_since(d.get("pushed_at") or "", now)
+            if age is None or age > days:
+                continue
+            try:
+                r = c.get(f"/repos/{d['full_name']}/commits", params={"since": since, "per_page": 1})
+                has_commit = r.status_code == 200 and bool(r.json())
+            except httpx.HTTPError:
+                has_commit = False
+            if has_commit:
+                out.append(_candidate(d))
+            if len(out) >= limit:
+                break
+    return out

@@ -7,16 +7,77 @@ import httpx
 from agents.tools.crosspost_tool import post_devto, post_hashnode, update_devto
 from agents.tools.website_mcp import ToolNotAllowed
 from agents.utils.settings import get_settings
-from contracts import BlogState, PublishResult
+from agents.tools.social_tool import publish_social
+from agents.utils.store import get_store
+from contracts import BlogState, PublishResult, SocialResult
 
-from ._common import cfg, fail, say, website
+from ._common import cfg, fail, say, sid, website
 from .human_review_node import approved_version
+from .social_node import LABEL
 from .seo_node import add_footer, has_footer, topic_sources
 
 _CROSS_ERRORS = (RuntimeError, ValueError, httpx.HTTPError)
 
 
 def publish_node(state: BlogState, config) -> dict:
+    if not state.get("networks"):
+        return publish_blog(state, config)
+    return publish_package(state, config)
+
+
+def publish_package(state: BlogState, config) -> dict:
+    """Blog first (the posts link to it), then each approved network. A failed network never undoes the others."""
+    nets_, sk, ap = state.get("networks") or [], state.get("skipped") or [], state.get("approvals") or {}
+    out: dict = {}
+    lines: list[str] = []
+    blog_ok, live_url = True, ""
+    if "blog" in nets_ and "blog" not in sk:
+        if ap.get("blog") != state["draft"].version:  # only the exact approved draft goes out
+            say(config, "⚠️ The blog approval does not match the current draft; nothing published.")
+            return {"status": "awaiting_review", "review": None}
+        if state.get("publish"):  # resumed after the blog went out
+            out["publish"] = state["publish"]
+        else:
+            out = publish_blog(state, config)
+            if out.get("status") == "dry_run":
+                return out
+        res = out.get("publish")
+        blog_ok = bool(res)
+        live_url = res.site_url.rstrip("/") if res else ""
+        lines.append(f"Blog: {res.site_url}" if res else "Blog: failed, see the message above")
+        expected = f"{get_settings().site_base_url.rstrip('/')}/blog/{state['draft'].slug}"
+        if res and res.site_url.rstrip("/") != expected:
+            blog_ok = False
+            lines.append("The blog URL differs from the link written into the posts, so they were not posted. Ask me to rewrite them.")
+    elif cfg(config).get("dry_run"):
+        say(config, "🧪 Dry run: approved, but nothing published.")
+        return {"status": "dry_run"}
+    if "blog" in nets_ and "blog" in sk:
+        blog_ok = False
+        lines.append("Blog: skipped, so the posts that link to it were not posted. Reply 'changes linkedin: ...' or 'changes x: ...' "
+                     "to bring a post back, or approve the blog first.")
+    results = list(state.get("social_results") or [])
+    done = {r.network for r in results if r.status in ("posted", "unconfirmed")}
+    store = get_store()
+    for p in state.get("social") or []:
+        if p.network in sk or p.network in done or p.network not in nets_:
+            continue
+        if "blog" in nets_ and (not blog_ok or p.link.rstrip("/") != live_url):
+            why = "the blog is not live" if not blog_ok else "its link is not the published blog URL"
+            results.append(SocialResult(network=p.network, status="failed", note=f"{why}, no dead link posted; ask me to rewrite it"))
+        else:
+            say(config, f"📤 Posting to {LABEL[p.network]}…")
+            results.append(publish_social(p, approved_version=ap.get(p.network), run_id=sid(state), store=store))
+    for r in results:
+        what = {"posted": f"posted {r.url}".strip(), "unconfirmed": "NOT CONFIRMED, please look at your profile (I will not post again)",
+                "failed": f"not posted ({r.note})"}.get(r.status, r.status)
+        lines.append(f"{LABEL[r.network]}: {what}")
+    say(config, "🎉 Done.\n" + "\n".join(lines) + ("\nSay 'retry x' or 'retry linkedin' to try a failed one again." if any(r.status == "failed" for r in results) else ""))
+    status = "failed" if not blog_ok else "published"
+    return {**out, "social_results": results, "status": status}
+
+
+def publish_blog(state: BlogState, config) -> dict:
     rv = state.get("review")
     if not rv or rv.action != "approve":  # belt and braces; graph already gates this
         return fail(state, config, "publish refused: no approve decision")

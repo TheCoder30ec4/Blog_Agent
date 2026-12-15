@@ -37,6 +37,8 @@ from nodes.reflect_node import after_reflect, reflect_node
 from nodes.research_node import research_node
 from nodes.select_repo_node import choose_repo_node, select_repo_node
 from nodes.seo_node import after_seo, seo_node
+from nodes.simulate_node import simulate_node
+from nodes.social_node import has_social, social_node, social_only
 from nodes.web_research_node import web_research_node
 from nodes.writing_node import writing_node
 
@@ -47,18 +49,23 @@ _NODES = {
     "pocketflow": pocketflow_node, "research": research_node, "web_research": web_research_node,
     "planning": planning_node, "writing": writing_node, "critic": critic_node, "reflect": reflect_node,
     "fact_check": fact_check_node, "media": media_node, "seo": seo_node, "review_save": review_save_node, "review_prepare": review_prepare_node,
-    "human_review": human_review_node, "publish": publish_node,
+    "human_review": human_review_node, "publish": publish_node, "social": social_node, "simulate": simulate_node,
 }
 # unconditional-unless-failed edges
 _NEXT = {
-    "choose_repo": "pocketflow", "pocketflow": "research", "research": "planning", "web_research": "planning",
-    "planning": "writing", "writing": "critic", "critic": "reflect", "fact_check": "media", "media": "seo",
+    "choose_repo": "pocketflow", "pocketflow": "research",
+    "social": "simulate", "simulate": "review_save", "planning": "writing", "writing": "critic", "critic": "reflect", "fact_check": "media", "media": "seo",
     "review_save": "review_prepare", "review_prepare": "human_review",
 }
 
 
 def _failed(state: FlowState) -> bool:
     return state.get("status") == "failed"
+
+
+def _after_seo(s: FlowState) -> str:
+    nxt = after_seo(s)
+    return "social" if nxt == "review_save" and has_social(s) and not s.get("redo_media") else nxt
 
 
 def build_graph(checkpointer=None):
@@ -73,14 +80,17 @@ def build_graph(checkpointer=None):
     )
     for a, b in _NEXT.items():
         g.add_conditional_edges(a, lambda s, b=b: END if _failed(s) else b, [b, END])
+    for a in ("research", "web_research"):  # `post`: no blog, straight to the posts
+        g.add_conditional_edges(a, lambda s: END if _failed(s) else ("social" if social_only(s) else "planning"),
+                                ["social", "planning", END])
     g.add_conditional_edges(
         "reflect", lambda s: END if _failed(s) else after_reflect(s),
         ["research", "web_research", "planning", "writing", "fact_check", END],
     )
-    g.add_conditional_edges("seo", lambda s: END if _failed(s) else after_seo(s), ["media", "review_save", END])
+    g.add_conditional_edges("seo", lambda s: END if _failed(s) else _after_seo(s), ["media", "review_save", "social", END])
     g.add_conditional_edges(
         "human_review", lambda s: END if _failed(s) else {"end": END}.get(after_review(s), after_review(s)),
-        ["publish", "writing", "media", "planning", "web_research", END],
+        ["publish", "writing", "media", "planning", "web_research", "social", "human_review", END],
     )
     g.add_conditional_edges("publish", lambda s: "human_review" if s.get("status") == "awaiting_review" else END,
                             ["human_review", END])
@@ -109,7 +119,8 @@ def _pending(result: dict) -> dict | None:
 
 
 def run_pipeline(
-    thread_id: str | None = None, repo_hint: str | None = None, *, topic: str | None = None, graph=None, **inj
+    thread_id: str | None = None, repo_hint: str | None = None, *, topic: str | None = None, graph=None,
+    networks: list[str] | None = None, **inj
 ) -> dict:
     """Start a run; returns at the first interrupt (result has "__interrupt__") or at END.
 
@@ -120,6 +131,8 @@ def run_pipeline(
     graph = graph or build_graph(sqlite_saver())
     tid = thread_id or new_thread_id()
     init: FlowState = {"thread_id": tid, "errors": [], "critic_rounds": 0, "reflection_rounds": 0}
+    if networks:
+        init["networks"] = list(networks)
     if repo_hint:
         init["repo_hint"] = repo_hint
     elif src := classify(topic):

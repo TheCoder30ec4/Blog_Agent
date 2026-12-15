@@ -1,4 +1,4 @@
-"""Blog agent CLI: whatsapp-login | run | serve | resume | redo-media."""
+"""MarketMe CLI: whatsapp-login | run | serve | resume | redo-media."""
 
 from __future__ import annotations
 
@@ -17,8 +17,17 @@ from agents.tools.channel_hub import ChannelHub
 from agents.tools.whatsapp_tool import NullChannel, Reply, WhatsAppChannel, parse_reply
 from agents.utils.settings import REPO_ROOT, get_settings
 from agents.utils.store import get_store
+from agents.tools.github_tool import recent_public_repos
+from agents.tools.social_tool import publish_social
+from contracts import SocialPost
 from workflow import build_graph, drain, drive, new_thread_id, redo_media, resume_pipeline, run_pipeline, sqlite_saver
 
+
+
+ALL = ["blog", "linkedin", "x"]
+SOCIAL = ["linkedin", "x"]
+HELP = ("MarketMe online. Send 'new <github url | link | topic>' (blog + LinkedIn + X), 'post <github url | link | topic>' "
+        "(LinkedIn + X only), 'post my work', 'retry x|linkedin', 'redo-media <thread>' or 'status'.")
 
 
 def runs_dir() -> Path:
@@ -160,7 +169,8 @@ def _run(args, graph, channel, *, dry_run: bool = False) -> None:
     tid = args.thread or new_thread_id()
     inj = _inj(channel, dry_run)
     with _tracked(graph, tid, getattr(args, "topic", None) or getattr(args, "repo", None) or "", channel):
-        res = run_pipeline(tid, getattr(args, "repo", None), topic=getattr(args, "topic", None), graph=graph, **inj)
+        res = run_pipeline(tid, getattr(args, "repo", None), topic=getattr(args, "topic", None), graph=graph,
+                           networks=getattr(args, "networks", None), **inj)
         drive(graph, tid, res, **inj)
     _report(graph, tid)
 
@@ -205,7 +215,7 @@ def _finish(ch, code: int, timeout_s: float = 10) -> None:
 
 def cmd_login(_args) -> None:
     ch = _open_channel()
-    ch.send_text("✅ Blog agent connected to WhatsApp.")
+    ch.send_text("✅ MarketMe connected to WhatsApp.")
     print("logged in; test message sent")
     ch.close()
 
@@ -238,9 +248,17 @@ def handle_message(text: str, action: str, args, graph, ch) -> None:
     """One WhatsApp command in `serve`: new <github url|link|topic> | redo-media <thread> | status."""
     word, _, rest = text.strip().partition(" ")
     word, rest = word.lower(), rest.strip()
-    if word in ("new", "start"):
+    if word in ("new", "start", "post") and not (word == "post" and rest.lower() == "my work"):
+        if word == "post" and not rest:
+            ch.send_text("Usage: post <github url | link | topic>")
+            return
         args.thread, args.repo, args.topic = None, None, rest or None
+        args.networks = SOCIAL if word == "post" else ALL
         _run(args, graph, ch)
+    elif word == "post":
+        _post_my_work(args, graph, ch)
+    elif word == "retry":
+        _retry(rest.lower(), ch)
     elif word == "redo-media":
         if rest:
             _redo(rest, graph, ch)
@@ -248,6 +266,39 @@ def handle_message(text: str, action: str, args, graph, ch) -> None:
             ch.send_text("Usage: redo-media <thread>")
     elif action == "status" or word == "status":
         ch.send_text("Idle. Send 'new <github url | link | topic>' to start.")
+
+
+def _post_my_work(args, graph, ch) -> None:
+    """Posts (LinkedIn, X) about the owner's PUBLIC repos with commits in the last 7 days, one run each."""
+    from nodes.select_repo_node import _github_owner
+
+    try:
+        repos = recent_public_repos(_github_owner({}), get_settings().github_token or None)
+    except Exception as e:  # noqa: BLE001  the network and the owner lookup can fail in many ways
+        ch.send_text(f"❌ Could not list your repos ({type(e).__name__}).")
+        return
+    if not repos:
+        ch.send_text("No public repo of yours has commits in the last 7 days.")
+        return
+    ch.send_text("Public repos with commits this week: " + ", ".join(r.full_name for r in repos) + ". One review each.")
+    for r in repos:
+        args.thread, args.repo, args.topic, args.networks = None, r.url, None, SOCIAL
+        _run(args, graph, ch)
+
+
+def _retry(network: str, ch) -> None:
+    """Try a post again only when it failed clearly before anything was clicked. Unconfirmed posts are never retried."""
+    if network not in SOCIAL:
+        ch.send_text("Usage: retry x | retry linkedin")
+        return
+    store = get_store()
+    row = next((p for p in store.posts(status="failed") if p["network"] == network), None)
+    if not row:
+        ch.send_text(f"Nothing to retry for {network}. (A post that could not be confirmed is never retried: look at your profile.)")
+        return
+    post = SocialPost(network=network, text=row["text"], version=row["version"])
+    res = publish_social(post, approved_version=row["version"], run_id=row["run_id"], store=store)
+    ch.send_text(f"{network}: {res.status} {res.url or res.note}".strip())
 
 
 def acquire_lock(path: Path | None = None):
@@ -298,7 +349,7 @@ def cmd_serve(args) -> None:
         logging.getLogger(__name__).warning("WHATSAPP_OWNER_NUMBER is not set: serving the dashboard only")
     dash = start_dashboard(hub, store, settings)
     graph = build_graph(sqlite_saver())
-    hub.send_text("Blog agent online. Send 'new', 'new <github url | link | topic>', 'redo-media <thread>' or 'status'.")
+    hub.send_text(HELP)
     try:
         while True:
             r = hub.wait_for_reply(60)
