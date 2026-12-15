@@ -88,7 +88,7 @@
       stat("Tokens today", tok(t.today), t.today.calls + " calls"), stat("Last 7 days", tok(t.week), t.week.calls + " calls"),
       stat("All time", tok(t.all), t.all.calls + " calls, " + t.all.failed + " failed"),
       stat("Published", pub), stat("Runs in progress", String(d.running), "", "#runs"),
-      stat("Waiting for review", String(d.awaiting.length), d.awaiting.map((a) => a.network).join(", "), "#posts"),
+      stat("Waiting for review", String(d.awaiting.length), d.awaiting.map((a) => a.network).join(", "), d.awaiting.some((a) => a.version) ? "#posts" : "#chat"),
       stat("Browser agent cost", "$" + d.browser_cost_usd.toFixed(2), "", "#browser"));
     const filter = h("select", { "aria-label": "Filter links by network" }, [h("option", { value: "" }, "All networks"), ...Object.entries(NET).map(([k, n]) => h("option", { value: k }, n))]);
     const list = h("ul", { class: "links-list" });
@@ -106,7 +106,7 @@
       h("tbody", {}, d.runs.map((r) => h("tr", {}, h("td", {}, h("a", { href: "#runs?run=" + encodeURIComponent(r.run_id) }, r.title || r.run_id)),
         h("td", {}, r.status), h("td", {}, r.stage), h("td", {}, when(r.updated)))))));
     view.replaceChildren(nums,
-      h("section", { "aria-label": "Tokens" }, h("h2", {}, "Tokens by day, last 14 days"), bars(t.days.map(([k, b]) => [k.slice(5), b]), "Tokens by day"),
+      h("section", { "aria-label": "Tokens" }, h("h2", {}, "Tokens by day, last 14 days"), bars(t.days.slice(Math.max(0, t.days.findIndex(([, b]) => b.calls))).map(([k, b]) => [k.slice(5), b]), "Tokens by day"),
         h("h2", {}, "By model"), bars(t.models, "Tokens by model"), h("h2", {}, "By run"), bars(t.runs, "Tokens by run"),
         h("p", { class: "meta" }, "Light bar is input, dark bar is output. Counts come from the model logs; failed calls have no usage.")),
       h("section", { "aria-label": "Links" }, h("h2", {}, "Published links"), h("label", {}, "Network ", filter), list),
@@ -133,7 +133,7 @@
   // ---- posts
   function sim(s) {
     if (!s) return null;
-    return h("p", { class: "sim" }, `MiroFish ${s.status}` + (s.score != null ? `, score ${s.score}${s.passed ? " (passed)" : " (below the bar)"}` : ""),
+    return h("p", { class: "sim" }, `MiroFish ${s.status}` + (s.score != null ? `, score ${s.score} (advice only)` : ""),
       s.agents ? `, ${s.agents} agents: ${s.likes} likes, ${s.dislikes} dislikes, ${s.reposts} reposts, ${s.comments} comments` : "",
       (s.reactions || []).length ? h("ul", {}, s.reactions.slice(0, 5).map((r) => h("li", {}, r))) : null);
   }

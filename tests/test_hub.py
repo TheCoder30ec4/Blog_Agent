@@ -263,3 +263,20 @@ def test_assistant_snapshot_prompt_and_fallback(store, tmp_path):
     assert "plain status" in down and "Failed" in down
     assert "Tokens today" in assistant.answer("status", [], store, _settings())
     assert before == (store.runs(), store.posts(), len(store.browser_tasks()))  # read only
+
+
+def test_assistant_knows_published_links_waiting_drafts_and_untested_browser(store, tmp_path, monkeypatch):
+    """Live bug: it answered 'nothing is published' (older links are not in the post table) and 'browser agent working'."""
+    from dashboard import overview
+    monkeypatch.setattr(overview, "legacy_links", lambda d: [
+        {"run_id": "old", "network": "blog", "title": "Old post", "url": "https://me.example/old", "date": "2026-12-12", "confirmed": True}])
+    store.upsert_run("w", title="Waiting one", status="running", stage="review")
+    st = _settings()
+    st.browser_mcp_url = "https://b.example"
+    snap = assistant.snapshot(store, st, "connected", tmp_path)
+    assert [p["url"] for p in snap["published"]] == ["https://me.example/old"]
+    assert snap["waiting_for_owner"] == ["draft of run w"] and snap["browser_agent"] == "configured, no task has run yet"
+    text = assistant.plain(snap)
+    assert "https://me.example/old" in text and "Running: nothing" in text and "Waiting for you: draft of run w" in text
+    assert assistant.answer("hi", [], store, st, runs_dir=tmp_path, llm=lambda *a, **k: "in **review**") == "in review"
+    assert len(overview.overview(store, tmp_path)["awaiting"]) == 1
