@@ -3,19 +3,32 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import logging
 import os
 import re
 import sys
 import threading
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
+from agents.tools.channel_hub import ChannelHub
 from agents.tools.whatsapp_tool import NullChannel, Reply, WhatsAppChannel, parse_reply
 from agents.utils.settings import REPO_ROOT, get_settings
+from agents.utils.store import get_store
 from workflow import build_graph, drain, drive, new_thread_id, redo_media, resume_pipeline, run_pipeline, sqlite_saver
 
-SESSION = REPO_ROOT / "runs" / ".whatsapp" / "session.db"
+
+
+def runs_dir() -> Path:
+    return Path(os.environ.get("BLOG_AGENT_RUNS_DIR") or REPO_ROOT / "runs")
+
+
+def session_path() -> Path:
+    return runs_dir() / ".whatsapp" / "session.db"
+
+
 _SECRET = re.compile(r"(?i)\b((?:api[_-]?)?key=)[^&\s'\")]+|\b(Bearer\s+)[A-Za-z0-9._~+/=-]+")
 
 
@@ -29,6 +42,22 @@ class RedactFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.msg, record.args = redact(record.getMessage()), None
         return True
+
+
+class StoreHandler(logging.Handler):
+    """Write log records to the store as events (the store redacts them again)."""
+
+    def __init__(self, store, run_id=lambda: "") -> None:
+        super().__init__(level=logging.INFO)
+        self.store, self.run_id = store, run_id
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            lvl = {"WARNING": "warn", "CRITICAL": "error"}.get(record.levelname, record.levelname.lower())
+            self.store.add_event(redact(record.getMessage()), kind="log", level=lvl, run_id=self.run_id(),
+                                 data={"logger": record.name})
+        except Exception:  # noqa: BLE001  logging must never raise
+            pass
 
 
 def setup_logging() -> None:
@@ -63,7 +92,7 @@ def _owner() -> str:
 
 
 def _open_channel() -> WhatsAppChannel:
-    ch = WhatsAppChannel(_owner(), SESSION)
+    ch = WhatsAppChannel(_owner(), session_path())
     ch.login()  # first run prints a QR; later runs reuse the saved session
     return ch
 
@@ -76,11 +105,60 @@ def _report(graph, tid: str) -> None:
     print(f"thread {tid}: {graph.get_state({'configurable': {'thread_id': tid}}).values.get('status')}")
 
 
+def _sync_run(store, graph, tid: str) -> None:
+    """Copy the checkpoint's next node and status into the runs table (the Runs page follows it)."""
+    snap = graph.get_state({"configurable": {"thread_id": tid}})
+    vals = snap.values or {}
+    kw = {"stage": ",".join(snap.next) or "done", "status": str(vals.get("status") or "running")}
+    if title := getattr(vals.get("draft"), "title", ""):
+        kw["title"] = title
+    store.upsert_run(tid, **kw)
+
+
+@contextmanager
+def _tracked(graph, tid: str, source: str, channel):
+    """Register the run and keep its stage and status fresh while the body runs. Never raises by itself."""
+    try:
+        store = get_store()
+        store.upsert_run(tid, title=source or tid, source=source, status="running", stage="starting")
+    except Exception:  # noqa: BLE001  tracking must not stop a run
+        yield
+        return
+    if hasattr(channel, "run_id"):
+        channel.run_id = tid
+    stop = threading.Event()
+
+    def poll() -> None:
+        while not stop.wait(2):
+            try:
+                _sync_run(store, graph, tid)
+            except Exception:  # noqa: BLE001
+                pass
+
+    t = threading.Thread(target=poll, name="run-stage", daemon=True)
+    t.start()
+    try:
+        yield
+    except BaseException:
+        store.upsert_run(tid, status="failed")
+        raise
+    finally:
+        stop.set()
+        t.join(3)
+        try:
+            _sync_run(store, graph, tid)
+        except Exception:  # noqa: BLE001
+            pass
+        if hasattr(channel, "run_id"):
+            channel.run_id = ""
+
+
 def _run(args, graph, channel, *, dry_run: bool = False) -> None:
     tid = args.thread or new_thread_id()
     inj = _inj(channel, dry_run)
-    res = run_pipeline(tid, getattr(args, "repo", None), topic=getattr(args, "topic", None), graph=graph, **inj)
-    drive(graph, tid, res, **inj)
+    with _tracked(graph, tid, getattr(args, "topic", None) or getattr(args, "repo", None) or "", channel):
+        res = run_pipeline(tid, getattr(args, "repo", None), topic=getattr(args, "topic", None), graph=graph, **inj)
+        drive(graph, tid, res, **inj)
     _report(graph, tid)
 
 
@@ -91,7 +169,8 @@ def _redo(thread: str, graph, channel) -> None:
     except ValueError as e:
         channel.send_text(f"❌ {e}")
         return
-    drive(graph, thread, res, **inj)
+    with _tracked(graph, thread, f"redo-media {thread}", channel):
+        drive(graph, thread, res, **inj)
     _report(graph, thread)
 
 
@@ -168,21 +247,70 @@ def handle_message(text: str, action: str, args, graph, ch) -> None:
         ch.send_text("Idle. Send 'new <github url | link | topic>' to start.")
 
 
+def acquire_lock(path: Path | None = None):
+    """Exclusive flock so two copies never share one WhatsApp session. The OS frees it on any exit or crash."""
+    path = path or runs_dir() / ".serve.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")  # noqa: SIM115  held for the life of the process
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        sys.exit(f"Another `serve` already runs on this runs dir ({path.parent}). Two copies would break each "
+                 "other's WhatsApp session. Stop it first.")
+    f.seek(0)
+    f.truncate()
+    f.write(str(os.getpid()))
+    f.flush()
+    return f
+
+
+def start_dashboard(hub, store, settings):
+    """Dashboard needs a strong password; without one the agent still runs. Returns the handle or None."""
+    log = logging.getLogger(__name__)
+    if len(settings.dashboard_password) < 16:
+        log.error("dashboard NOT started: DASHBOARD_PASSWORD is missing or under 16 characters; the agent keeps running")
+        return None
+    try:
+        from dashboard.server import start
+
+        h = start(hub, store, settings)
+        log.info("dashboard listening on %s:%s", settings.dashboard_host, settings.dashboard_port)
+        return h
+    except Exception as e:  # noqa: BLE001  a dashboard failure must not stop the agent
+        log.error("dashboard failed to start: %s: %s", type(e).__name__, e)
+        return None
+
+
 def cmd_serve(args) -> None:
-    ch, graph = _open_channel(), build_graph(sqlite_saver())
-    ch.send_text("Blog agent online. Send 'new', 'new <github url | link | topic>', 'redo-media <thread>' or 'status'.")
+    lock = acquire_lock()  # noqa: F841  keep a reference
+    settings, store = get_settings(), get_store()
+    wa = WhatsAppChannel(settings.whatsapp_owner_number, session_path()) if settings.whatsapp_owner_number else None
+    hub = ChannelHub(wa, store)
+    logging.getLogger().addHandler(StoreHandler(store, lambda: hub.run_id))
+    if wa:
+        wa.start()
+        wa.watch()
+    else:
+        logging.getLogger(__name__).warning("WHATSAPP_OWNER_NUMBER is not set: serving the dashboard only")
+    dash = start_dashboard(hub, store, settings)
+    graph = build_graph(sqlite_saver())
+    hub.send_text("Blog agent online. Send 'new', 'new <github url | link | topic>', 'redo-media <thread>' or 'status'.")
     try:
         while True:
-            r = ch.wait_for_reply(60)
+            r = hub.wait_for_reply(60)
             if r is None:
                 continue
             try:
-                handle_message(r.text, r.action, args, graph, ch)
+                handle_message(r.text, r.action, args, graph, hub)
             except Exception as e:  # noqa: BLE001 — one failed run must not kill the server
                 logging.getLogger(__name__).error("run failed: %s: %s", type(e).__name__, e)
-                ch.send_text(f"❌ Run failed ({type(e).__name__}). Details are in the logs.")
+                hub.send_text(f"❌ Run failed ({type(e).__name__}). Details are in the logs.")
     finally:
-        _close(ch)
+        if dash:
+            dash.stop()
+        if wa:
+            _close(wa)
 
 
 def cmd_resume(args) -> None:
@@ -219,5 +347,5 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    Path(REPO_ROOT / "runs").mkdir(exist_ok=True)
+    runs_dir().mkdir(parents=True, exist_ok=True)
     main()

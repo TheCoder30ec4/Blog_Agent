@@ -11,6 +11,7 @@ import logging
 import queue
 import re
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -113,12 +114,16 @@ class WhatsAppChannel:
         owner_number: str,
         session_path: Path = DEFAULT_SESSION,
         status_provider: Callable[[], str] | None = None,
+        on_text: Callable[[str], None] | None = None,
     ) -> None:
         self.owner = _digits(owner_number)
         if not self.owner:
             raise ValueError("owner_number must contain digits (E.164)")
         self.session_path = Path(session_path)
         self.status_provider = status_provider
+        self.on_text = on_text  # set by the hub: gets the raw owner text instead of the reply queue
+        self.state = "connecting"  # connecting | qr | connected | disconnected
+        self.qr: str | None = None  # latest pairing code, drawn by the dashboard
         self._replies: queue.Queue[Reply] = queue.Queue()
         self._connected = threading.Event()
         self._client: Any = None
@@ -151,6 +156,9 @@ class WhatsAppChannel:
             text = getattr(m, "conversation", "") or getattr(getattr(m, "extendedTextMessage", None), "text", "")
             if not text:
                 return
+            if self.on_text:
+                self.on_text(text)
+                return
             reply = parse_reply(text)
             self._replies.put(reply)
             if reply.action == "status" and self.status_provider:
@@ -168,21 +176,74 @@ class WhatsAppChannel:
     def _ensure_client(self) -> Any:
         if self._client is None:
             from neonize.client import NewClient
-            from neonize.events import ConnectedEv, MessageEv
+            from neonize.events import ConnectedEv, DisconnectedEv, MessageEv
 
             self.session_path.parent.mkdir(parents=True, exist_ok=True)
             c = NewClient(str(self.session_path))
-            c.event(ConnectedEv)(lambda _c, _e: self._connected.set())
+            c.event(ConnectedEv)(self._on_connected)
+            c.event(DisconnectedEv)(self._on_disconnected)
+            c.qr(self._on_qr)
             c.event(MessageEv)(self._on_message)
             self._client = c
         return self._client
 
+    def _on_connected(self, _c: Any = None, _e: Any = None) -> None:
+        self.state, self.qr = "connected", None
+        self._connected.set()
+
+    def _on_disconnected(self, _c: Any = None, _e: Any = None) -> None:
+        self.state = "disconnected"
+        self._connected.clear()
+
+    def _on_qr(self, _c: Any, data: bytes | str) -> None:
+        self.qr = data.decode() if isinstance(data, bytes) else str(data)
+        self.state = "qr"
+        try:  # first run from a terminal: show it there too
+            import segno
+
+            segno.make_qr(self.qr).terminal(compact=True)
+        except Exception:  # noqa: BLE001  the dashboard draws it anyway
+            pass
+
+    def start(self) -> None:
+        """Connect in a background thread without waiting. Safe to call again after a drop."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        c = self._ensure_client()
+        if self.state != "qr":
+            self.state = "connecting"
+        self._thread = threading.Thread(target=self._connect, args=(c,), name="whatsapp", daemon=True)
+        self._thread.start()
+
+    def _connect(self, c: Any) -> None:
+        try:
+            c.connect()
+        except Exception:  # noqa: BLE001  never kill the thread silently; reconnect() retries
+            log.exception("whatsapp connection ended")
+        if self.state != "connected":
+            self.state = "disconnected"
+
+    def reconnect(self) -> None:
+        """Start a new connection if the old one is gone (called by the watchdog and the dashboard)."""
+        if self.state != "connected":
+            self.start()
+
+    def watch(self, every_s: float = 30) -> None:
+        """Daemon thread: reconnect whenever the link is down."""
+        def loop() -> None:
+            while True:
+                time.sleep(every_s)
+                try:
+                    self.reconnect()
+                except Exception:  # noqa: BLE001
+                    log.exception("whatsapp reconnect failed")
+
+        threading.Thread(target=loop, name="whatsapp-watch", daemon=True).start()
+
     def login(self, timeout_s: float = 180) -> None:
         """Connect in a background thread; neonize prints the QR to the terminal
         on first run. Blocks until connected (or raises TimeoutError)."""
-        c = self._ensure_client()
-        self._thread = threading.Thread(target=c.connect, name="whatsapp", daemon=True)
-        self._thread.start()
+        self.start()
         if not self._connected.wait(timeout_s):
             raise TimeoutError("WhatsApp login not completed (QR not scanned?)")
 
