@@ -314,20 +314,19 @@ def test_mirofish_no_reactions_leaves_text_alone(run, monkeypatch):
     assert "no reactions, score not usable" in run.texts and [p.version for p in run.state()["social"]] == [1, 1]
 
 
-def test_mirofish_low_score_with_reactions_rewrites_once(run, monkeypatch):
+def test_mirofish_runs_once_per_run_and_never_changes_a_text(run, monkeypatch):
     calls = []
 
     def sim(text, **k):
-        calls.append(text)
-        better = "v2" in text
-        return SimReport(network=k["network"], status="done", score=70 if better else 10, passed=better, engaged=3, reactions=["meh"])
+        calls.append(k["network"])
+        return SimReport(network=k["network"], status="done", score=10, passed=False, agents=10, engaged=3, reactions=["meh"])
 
     monkeypatch.setattr("nodes.simulate_node.mirofish.simulate", sim)
-    monkeypatch.setattr("nodes.simulate_node.write_social", lambda *a, **k: SocialPost(
-        network=a[1], text=f"{a[1]} post v2", version=k["previous"].version + 1))
     _full(run)
-    assert [p.version for p in run.state()["social"]] == [2, 2]
-    assert "MiroFish 70/100" in run.texts
+    assert "MiroFish 10/100" in run.texts and "3 of 10" in run.texts and "advice only" in run.texts
+    assert [p.version for p in run.state()["social"]] == [1, 1]
+    run.reply("changes x: shorter")
+    assert calls == ["linkedin"]
 
 
 def test_old_checkpoint_without_networks_still_runs_the_blog_flow(run):
