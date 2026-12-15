@@ -29,6 +29,9 @@ def web_research_node(state: BlogState, config) -> dict:
             return fail(state, config, f"web research failed: {type(e).__name__}: {e}", exc=e, stage="Web research")
         if not web.pages:
             return fail(state, config, "web research found no pages", notify="❌ Web research found nothing usable. Try another link or topic.")
-    brief = synthesize(web, session_id=sid(state))
+        for n in getattr(web, "notes", []):
+            say(config, f"🌐 {n}")
+    talk = getattr(web, "talk", "")
+    brief = synthesize(web, session_id=sid(state), **({"talk": talk} if talk else {}))
     say(config, f"💡 Topic: {brief.chosen.title} ({len(web.pages)} sources)")
     return {"web_research": web, "research": brief, "pocketflow": pseudo_pocketflow(web), "status": "research"}
