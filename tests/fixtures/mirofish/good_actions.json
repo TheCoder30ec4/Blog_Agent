@@ -1,0 +1,12 @@
+[
+  {"action_type": "CREATE_POST", "agent_id": 0, "success": true},
+  {"action_type": "LIKE_POST", "agent_id": 1, "success": true},
+  {"action_type": "LIKE_POST", "agent_id": 2, "success": true},
+  {"action_type": "LIKE_POST", "agent_id": 3, "success": true},
+  {"action_type": "REPOST", "agent_id": 4, "success": true},
+  {"action_type": "CREATE_COMMENT", "agent_id": 5, "success": true, "action_args": {"content": "Great write-up, very useful"}},
+  {"action_type": "CREATE_COMMENT", "agent_id": 6, "success": true, "action_args": {"content": "love the concrete numbers"}},
+  {"action_type": "QUOTE_POST", "agent_id": 7, "success": true, "action_args": {"quote_content": "solid and clean approach"}},
+  {"action_type": "DISLIKE_POST", "agent_id": 8, "success": true},
+  {"action_type": "DO_NOTHING", "agent_id": 9, "success": true}
+]

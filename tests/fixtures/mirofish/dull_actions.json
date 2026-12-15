@@ -1,0 +1,8 @@
+[
+  {"action_type": "CREATE_POST", "agent_id": 0, "success": true},
+  {"action_type": "LIKE_POST", "agent_id": 1, "success": true},
+  {"action_type": "DISLIKE_POST", "agent_id": 2, "success": true},
+  {"action_type": "CREATE_COMMENT", "agent_id": 3, "success": true, "action_args": {"content": "boring, meh"}},
+  {"action_type": "DO_NOTHING", "agent_id": 4, "success": true},
+  {"action_type": "DO_NOTHING", "agent_id": 5, "success": true}
+]
