@@ -232,7 +232,7 @@ def test_research_start_urls_hosts_and_goal(server, sites, monkeypatch):
     out = bt.research("ai agents", max_sites=2)
     assert len(out) == 2 and all(r.ok for r in out)
     first = f.calls[0][1]
-    assert first["url"].startswith("https://hn.algolia.com/") and "news.ycombinator.com" in first["allowed_hosts"]
+    assert first["url"].startswith("https://hn.algolia.com/") and first["allowed_hosts"].count("news.ycombinator.com") == 1
     assert "read only" in first["goal"] and "never click like" in first["goal"] and "why_it_works" in first["goal"]
     assert len(first["goal"]) <= 2000
 
