@@ -593,3 +593,45 @@ def test_prompt_delimits_untrusted_text(fake_llm):
     shorten_to("## A\n\n" + _para(1, 5), 5, "s")
     p = fake_llm.prompts[0]
     assert "<section_text>" in p and "</section_text>" in p and "untrusted" in p
+
+
+def test_reviewers_read_the_whole_post_without_placeholders(monkeypatch):
+    from types import SimpleNamespace
+
+    from agents import review_text
+
+    md = "Intro\n\n![Cat]({{media:0}})\n\n```mermaid\nA-->B\n```\n\n" + "word " * 2000 + "THE END"
+    monkeypatch.setattr("agents.utils.settings.get_settings", lambda: SimpleNamespace(llm_provider="GROQ"))
+    out = review_text(md, 100)
+    assert "THE END" in out and "{{" not in out and "mermaid" not in out and "Cat" not in out
+    monkeypatch.setattr("agents.utils.settings.get_settings", lambda: SimpleNamespace(llm_provider="GATEWAY"))
+    assert "cut from this copy only" in review_text(md, 100)
+
+
+MD = "Opening.\n\n## One\n\nText one.\n\n![Cat](https://x.test/c.png)\n\n*Ann / CC0*\n\n## Two\n\nText two.\n\n```bash\n## not a heading\n```"
+
+
+def _revise(monkeypatch, answers, **kw):
+    from agents import writing_agent as wa
+    from contracts import Draft
+
+    prompts = []
+    monkeypatch.setattr(wa.call_llm, "complete", lambda p, **k: prompts.append(p) or answers.pop(0))
+    d = Draft(title="T", slug="t", markdown=MD, meta_description="m")
+    return wa.revise(d, ["fix one"], session_id="s", **kw).markdown, prompts
+
+
+def test_revise_changes_one_section_and_keeps_the_rest_and_the_picture(monkeypatch):
+    out, prompts = _revise(monkeypatch, ["KEEP", "Better one.", "KEEP"])
+    assert len(prompts) == 3 and "x.test" not in prompts[1]
+    assert out == MD.replace("Text one.", "Better one.")
+
+
+def test_revise_only_touches_the_chosen_sections(monkeypatch):
+    out, prompts = _revise(monkeypatch, ["Better two."], only=lambda s: "Text two" in s)
+    assert len(prompts) == 1 and out.startswith(MD.split("## Two")[0]) and "Better two." in out
+
+
+@pytest.mark.parametrize("bad", ["", "## Sneaky\n\n## Two headings", "```py\nopen fence", "word " * 200])
+def test_revise_keeps_the_old_text_on_a_bad_answer(monkeypatch, bad):
+    assert _revise(monkeypatch, ["KEEP", bad, "KEEP"])[0] == MD

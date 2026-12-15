@@ -29,6 +29,18 @@ def trim(text: str, n: int = BUDGET) -> str:
     return text if len(text) <= n else text[: n - 15].rstrip() + "\n...[trimmed]"
 
 
+def review_text(md: str, local_budget: int) -> str:
+    """A draft as reviewers should read it: whole (the small local models need `local_budget`), and without
+    diagrams and images, because those are filled in later and are not the writer's mistake."""
+    from agents.utils.settings import get_settings
+
+    md = re.sub(r"```mermaid\n.*?```", "", md, flags=re.S)
+    md = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", md)
+    md = re.sub(r"\n{3,}", "\n\n", re.sub(r"(?i)</?draft\b[^>]*>", "", md))
+    n = 40_000 if get_settings().llm_provider == "GROQ" else local_budget
+    return md if len(md) <= n else trim(md, n) + "\n(The rest is cut from this copy only. The post itself is complete.)"
+
+
 def words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]{3,}", text.lower()))
 

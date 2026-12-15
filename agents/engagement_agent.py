@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from agents import load_prompt, persona, trim
+from agents import load_prompt, persona, review_text
 from agents.tools.readability import ai_tells, reading_minutes
 from agents.utils import call_llm
 from contracts import Draft, EngagementReport
@@ -25,7 +25,7 @@ def score(draft: Draft, session_id: str | None = None) -> EngagementReport:
     md = f"# {draft.title}\n\n{draft.markdown}"
     tells, mins = ai_tells(md), reading_minutes(md)
     prompt = persona("engagement") + "\n\n" + load_prompt(
-        "engagement", tells=", ".join(tells) or "none", draft=trim(md, 4500)
+        "engagement", tells=", ".join(tells) or "none", draft=review_text(md, 4500)
     )
     s = call_llm.invoke_json(prompt, _Scores, session_id=session_id)  # invoke_json does the repair retry
     fixes = list(s.fixes[:4])

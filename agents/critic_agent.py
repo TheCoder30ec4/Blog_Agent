@@ -13,7 +13,7 @@ import openai
 from deepagents.backends.utils import create_file_data
 from pydantic import BaseModel
 
-from agents import load_prompt, persona, run_deep, trim
+from agents import BUDGET, load_prompt, persona, review_text, run_deep, trim
 from agents.subagents import SUBAGENTS, build_subagents
 from agents.utils import call_llm
 from agents.utils.guards import safe_deep_agent
@@ -59,7 +59,7 @@ def _cards() -> str:
 
 
 def run_critic(draft: Draft, outline: Outline, *, session_id: str) -> Critique:
-    text = trim(draft.markdown)
+    text = review_text(draft.markdown, BUDGET)
     notes = run_deep(
         build_critic_agent(session_id=session_id),
         f"Title: {draft.title}\n\n{text}",
@@ -87,7 +87,8 @@ def _cut(s: str, hi: int) -> str:
     """Hard-limit `s` to <= hi chars on a word boundary (deterministic last resort)."""
     if len(s) <= hi:
         return s
-    return s[:hi].rsplit(" ", 1)[0].rstrip(" ,;:-") if " " in s[:hi] else s[:hi]
+    out = s[:hi].rsplit(" ", 1)[0].rstrip(" ,;:-") if " " in s[:hi] else s[:hi]
+    return re.sub(r"(?i)(?:\s+(?:a|an|the|and|or|for|of|to|in|on|with|by|from|via))+$", "", out).rstrip(" ,;:-")
 
 
 def run_seo_optimize(draft: Draft, report: SeoReport, outline: Outline, *, session_id: str) -> Draft:
@@ -145,7 +146,7 @@ def reflect(
         approved=str(critique.approved).lower(),
         issues="\n".join(f"- {i}" for i in critique.issues) or "(none)",
         sources="<sources>\n" + trim("\n".join(f"- {re.sub(r'(?i)</?sources>', '', s)}" for s in sources) or "(none)", 2000) + "\n</sources>",
-        draft=trim(f"# {draft.title}\n\n{draft.markdown}", 3500),
+        draft=review_text(f"# {draft.title}\n\n{draft.markdown}", 3500),
     )
     r = call_llm.invoke_json(prompt, Reflection, session_id=session_id)
     if critique.approved and not (r.kept_issues or r.new_issues):

@@ -66,6 +66,10 @@ class Harness:
             self.writes.append({"sources": sources, "repo_url": repo_url, "feedback": feedback, "previous": previous})
             return Draft(title="Sample Flows", slug="sample-flows", markdown=BODY, meta_description="m", tags=["a"])
 
+        def revise(draft, notes, *, sources=None, only=None, session_id):
+            self.writes.append({"feedback": "\n".join(notes), "previous": draft, "edit": True})
+            return draft.model_copy(update={"markdown": draft.markdown + f"\n\nEdit {len(self.writes)}."})
+
         def critic(draft, outline, *, session_id):
             self.critic_calls += 1
             item = self.critiques.pop(0) if self.critiques else Critique(score=9, approved=True)
@@ -95,11 +99,12 @@ class Harness:
             "nodes.research_node.run_research": lambda pf, repo, *, session_id: ResearchBrief(ideas=[brief], chosen=brief),
             "nodes.planning_node.run_planning": lambda b, pf, *, sources=None, session_id: outline,
             "nodes.writing_node.run_writing": writing,
+            "nodes.writing_node.revise": revise,
             "nodes.critic_node.run_critic": critic,
             "nodes.reflect_node.reflect": reflect,
             "nodes.reflect_node.shorten_to": lambda md, n, sid: self.shorten(md, n, sid),
             "nodes.reflect_node.score": lambda d, session_id=None: self.engagements.pop(0) if len(self.engagements) > 1 else self.engagements[0],
-            "nodes.fact_check_node.check_and_fix": lambda d, src, session_id=None: self.facts(d, src),
+            "nodes.fact_check_node.check_and_fix": lambda d, src, session_id=None, revise=None: self.facts(d, src),
             "nodes.media_node.find_media": lambda q, **k: [photo],
             "nodes.seo_node.run_seo_optimize": lambda d, r, o, *, session_id: d,
             "nodes.human_review_node.create_preview": lambda d, s, m, t, *, token: f"https://gist.test/{t}/v{d.version}",
@@ -857,3 +862,33 @@ def test_writer_gets_the_cloned_files_and_the_repo_url(h, tmp_path):
     h.to_review()
     w = h.writes[0]
     assert "realCode" in w["sources"].excerpt(["realCode"], 5000) and w["repo_url"] == "https://github.com/octo/beta"
+
+
+def test_best_scoring_draft_goes_on_when_edits_get_worse(h):
+    h.critiques = [Critique(score=s, approved=False, issues=["x"]) for s in (6, 4, 3)]
+    h.to_review()
+    s = h.state()
+    assert "Edit 2." not in s["draft"].markdown and s["critique"].score == 6
+    assert s["draft"].version == 4 and "Critic 6/10" in h.texts  # a new version number, the old text
+
+
+def test_later_draft_wins_a_tie_and_accept_is_never_overruled(h):
+    h.critiques = [Critique(score=5, approved=False), Critique(score=5, approved=False), Critique(score=5, approved=False)]
+    h.to_review()
+    assert h.state()["draft"].version == 3
+
+
+def test_critic_fixes_reach_the_writer_without_the_dropped_ones(h):
+    h.critiques = [Critique(score=4, approved=False, issues=["weak hook", "wrong point"], suggestions=["open with the bug", "nope"])]
+    h.reflections = [Reflection(critique_valid=True, route="writing", kept_issues=["weak hook"], dropped_issues=["wrong point"])]
+    h.to_review()
+    fb = h.writes[1]["feedback"]
+    assert "weak hook Fix: open with the bug" in fb and "nope" not in fb
+
+
+def test_seo_changes_are_rechecked(h, monkeypatch):
+    seen = []
+    monkeypatch.setattr("nodes.seo_node.run_seo_optimize", lambda d, r, o, *, session_id: d.model_copy(update={"title": "100x faster"}))
+    monkeypatch.setattr("nodes.seo_node.recheck", lambda a, b, src, session_id=None: seen.append((a.title, b.title)) or a)
+    h.to_review()
+    assert seen and seen[0][1] == "100x faster" and h.state()["draft"].title == "Sample Flows"

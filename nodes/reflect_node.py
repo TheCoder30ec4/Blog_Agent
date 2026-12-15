@@ -8,7 +8,7 @@ from agents.critic_agent import reflect
 from agents.engagement_agent import score
 from agents.tools.readability import reading_minutes
 from agents.writing_agent import shorten_to
-from contracts import BlogState
+from contracts import BestDraft, BlogState
 
 from ._common import MAX_READ_MINUTES, MAX_REFLECTION_ROUNDS, engagement_line, llm_guard, say, sid
 
@@ -51,9 +51,17 @@ def reflect_node(state: BlogState, config) -> dict:
                          f"Too long ({e.reading_minutes:.1f} min read): cut to {MAX_READ_MINUTES} minutes or less"]})
     say(config, f"📊 {engagement_line(e)}" + (" — rewriting" if r.route != "accept" else ""))
     say(config, f"🪞 Reflection {n}/{MAX_REFLECTION_ROUNDS}: {r.route}")
-    out = {"reflection": r, "engagement": e, "reflection_rounds": n, "status": "reflect"}
+    now = BestDraft(draft=state["draft"], critique=state["critique"], engagement=e)
+    best = state.get("best")
+    if best is None or now.points >= best.points:
+        best = now
+    out = {"reflection": r, "engagement": e, "reflection_rounds": n, "best": best, "status": "reflect"}
     if r.route == "accept" or n >= MAX_REFLECTION_ROUNDS:  # heading to fact check and media
-        if trimmed := trim_if_long(state, config, e):
+        if r.route != "accept" and best is not now:  # a rewrite can make things worse: go on with the best one
+            say(config, f"🏅 Draft v{best.draft.version} scored best (critic {best.critique.score}/10), using that one")
+            d = best.draft.model_copy(update={"version": state["draft"].version + 1})  # versions never repeat
+            out |= {"draft": d, "critique": best.critique, "engagement": best.engagement}
+        if trimmed := trim_if_long({**state, **out}, config, out["engagement"]):
             out["draft"] = trimmed
     return out
 

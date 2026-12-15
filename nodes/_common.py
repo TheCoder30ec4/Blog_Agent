@@ -49,6 +49,13 @@ def channel(config):
     return c["channel"]
 
 
+def fact_sources(state, config) -> Sources:
+    """Everything a draft may be checked against: cloned files or fetched pages, owner notes, chapters."""
+    return build_sources(
+        state.get("pocketflow"), state.get("web_research"), runs_dir(config) / sid(state) / "src", state.get("owner_notes")
+    )
+
+
 def real_sources(state, config) -> Sources | None:
     """The cloned repo files of this run (None for links and topics, or when the clone is gone)."""
     if state.get("web_research"):

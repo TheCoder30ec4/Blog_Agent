@@ -16,6 +16,7 @@ import math
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -110,7 +111,7 @@ class Sources:
         def add(kind: str, name: str, text: str) -> None:
             nonlocal left
             body = re.sub(r"(?i)</?\s*(doc|sources|draft|part)\b[^>]*>", "", trim(text, max(min(left, 12_000), 20)))
-            out.append(f'<doc kind="{kind}" name="{name.replace(chr(34), "")}">\n{body}\n</doc>')
+            out.append(f'<doc kind="{kind}" name="{re.sub(r'[<>"]', "", name)}">\n{body}\n</doc>')
             left -= len(body)
 
         for name, text in sorted(self.primary, key=lambda d: (not d[0].lower().startswith("owner"), len(d[0]))):
@@ -224,15 +225,23 @@ def _skip(b: str) -> bool:
     return s.startswith(("```mermaid", "![")) or bool(re.fullmatch(r"\*[^*\n]+\*", s))
 
 
-def _drop_empty_sections(blocks: list[str]) -> list[str]:
-    out: list[str] = []
-    for b in blocks:
-        if b.startswith("## ") and out and out[-1].startswith("## "):
-            out.pop()
-        out.append(b)
-    while out and out[-1].startswith("## "):
-        out.pop()
-    return out
+def _drop_empty_sections(blocks: list[str], before: list[str]) -> list[str]:
+    """Drop H2 sections that lost all their text; a section with only a picture left is empty too."""
+
+    def group(bs: list[str]) -> list[list[str]]:
+        out: list[list[str]] = [[]]
+        for b in bs:
+            if b.startswith("## "):
+                out.append([])
+            out[-1].append(b)
+        return out
+
+    def has_text(sec: list[str]) -> bool:
+        return any(not _skip(b) for b in sec[1:]) or "\n" in sec[0].strip()
+
+    was_empty = {s[0] for s in group(before)[1:] if not has_text(s)}  # not our doing: leave it
+    head, *secs = group(blocks)
+    return head + [b for s in secs if has_text(s) or s[0] in was_empty for b in s]
 
 
 # --------------------------------------------------------- layer 1: code checks
@@ -271,7 +280,7 @@ def _command_head(line: str) -> str | None:
     return " ".join(toks[:2]) if len(toks) > 1 and _CMD.match(toks[1]) else toks[0]
 
 
-_CODE = re.compile(r"^\s*```(?:py|python|ts|typescript|tsx|js|javascript|jsx|rust|rs|go|java|kotlin|swift|c|cpp|ruby|rb|csharp|cs|php)\b", re.I)
+_CODE = re.compile(r"^\s*```(?:py|python|ts|typescript|tsx|js|javascript|jsx|rust|rs|go|java|kotlin|swift|c|cpp|ruby|rb|csharp|cs|php|json|yaml|yml|toml)\b", re.I)
 _DANGER = re.compile(r"(?m)^\s*(?:\$\s*)?(?:sudo|rm|dd|mkfs\S*|curl[^\n]*\|\s*sudo)\s")
 
 
@@ -328,12 +337,36 @@ def _budget() -> int:
     return 60_000 if get_settings().llm_provider == "GROQ" else 8_000  # the local 4B models need short prompts
 
 
+_FACTOR = {"ms": 1, "s": 1000, "min": 60_000, "h": 3_600_000, "kb": 1, "mb": 1000, "gb": 1_000_000}
+_KIN = ({"ms", "s", "min", "h"}, {"kb", "mb", "gb"})
+
+
+def _same_value(claim: str, quote: str) -> bool:
+    """Does `quote` hold the number of `claim` ("8 seconds"), directly or converted ("timeoutMs = 8_000")?"""
+    m = _NUM.search(_norm(claim))
+    if not m:
+        return False
+    unit = next(u for u, p in _UNITS.items() if re.fullmatch(p, m.group(2)))
+    value = float(m.group(1).replace(",", ""))
+    kin = next((k for k in _KIN if unit in k), {unit})
+    q = re.sub(r"(?<=\d)[_,](?=\d)", "", _norm(quote))
+    for num, word in re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)[-\s]?([a-z%]*)", q):
+        have = next((u for u, p in _UNITS.items() if word and re.fullmatch(p, word)), None)
+        if have and have not in kin:
+            continue
+        for u in [have] if have else kin:  # no unit in the source: any unit of the same sort may be meant
+            want = value * _FACTOR.get(unit, 1) / _FACTOR.get(u, 1)
+            if abs(float(num) - want) <= 0.02 * want:
+                return True
+    return False
+
+
 def _evidence_ok(issue: FactIssue, quote: str, src: Sources) -> bool:
-    """The quote must exist in the sources and, for a command or import, contain what was claimed."""
+    """The quote must exist in the sources and hold the same value."""
     if len(quote.strip()) < 4 or not src.has(quote):
         return False
     if issue.kind == "number":
-        return bool(re.search(r"\d", quote))
+        return _same_value(issue.why, quote)
     return False  # commands and imports were already looked up verbatim: no other evidence can prove them
 
 
@@ -354,8 +387,11 @@ def find_issues(draft: Draft, src: Sources, session_id: str | None) -> list[Fact
     )
     cleared = {e.number for e in r.evidence if 0 < e.number <= len(found) and _evidence_ok(found[e.number - 1], e.source_quote, src)}
     out = [f for i, f in enumerate(found, 1) if i not in cleared]
-    whole = _norm(text)
-    out += [u for u in r.unsupported if len(_norm(u.quote)) > 3 and _norm(u.quote) in whole]  # ignore misquotes
+    whole, known = _norm(text), [_norm(f.quote) for f in out]
+    for u in r.unsupported:
+        q = _norm(u.quote)
+        if len(q) > 3 and q in whole and not any(q in k for k in known):  # ignore misquotes and repeats
+            out.append(u)
     uniq: dict[str, FactIssue] = {}
     for i in out:
         uniq.setdefault(_norm(i.quote), i)
@@ -367,6 +403,10 @@ def find_issues(draft: Draft, src: Sources, session_id: str | None) -> list[Fact
 def _in(issue: FactIssue, block: str) -> bool:
     q, b = _norm(issue.quote), _norm(block)
     return q in b or (len(b) > 20 and b in q)
+
+
+# the model talking about its task instead of doing it ("sources don't mention history")
+_META_TALK = re.compile(r"(?i)\b(?:the |these |provided |given )*sources?\b[^.\n]{0,40}\b(?:mention|show|state|document|support|describe|contain|provide|say)")
 
 
 def _rewrite(block: str, issues: list[FactIssue], src: Sources, session_id: str | None, *, line: bool = False) -> str:
@@ -401,8 +441,10 @@ def _rewrite(block: str, issues: list[FactIssue], src: Sources, session_id: str 
         # a replacement is only as good as its source: copied, harmless, and the same sort of block
         ok = new and not _DANGER.search(new) and not code_findings(new, src) and bool(_SHELL.match(new)) == bool(_SHELL.match(block))
         return new if ok else ""
+    if _META_TALK.search(new) and not _META_TALK.search(block):
+        return block
     if not new or "```" in new or len(new.split()) > 1.5 * len(block.split()) + 10:
-        return _cut(block, issues)
+        return block  # unusable answer: the next round tries again, the last one cuts
     return new
 
 
@@ -433,7 +475,7 @@ def _apply(draft: Draft, issues: list[FactIssue], change) -> Draft:
                 dangling = True
                 if lead:
                     blocks.append(" ".join(lead))
-    return draft.model_copy(update={"markdown": "\n\n".join(_drop_empty_sections(blocks))})
+    return draft.model_copy(update={"markdown": "\n\n".join(_drop_empty_sections(blocks, split_blocks(draft.markdown)))})
 
 
 def _fix_meta(draft: Draft, issues: list[FactIssue], src: Sources, session_id: str | None) -> Draft:
@@ -447,20 +489,64 @@ def _fix_meta(draft: Draft, issues: list[FactIssue], src: Sources, session_id: s
     return draft.model_copy(update=upd) if upd else draft
 
 
-def check_and_fix(draft: Draft, src: Sources, *, session_id: str | None = None) -> tuple[Draft, FactReport]:
-    """Returns the corrected draft and what was done. Never raises for LLM outages: report.checked says if it ran."""
+def _note(i: FactIssue) -> str:
+    return f"{i.why}: {trim(' '.join(i.quote.split()), 160)}"
+
+
+def recheck(before: Draft, after: Draft, src: Sources, *, session_id: str | None = None) -> Draft:
+    """Check only what changed from `before` (already checked); a part with an unsupported claim goes back to it."""
+    old = set(split_blocks(before.markdown))
+    body = "\n\n".join(b for b in split_blocks(after.markdown) if b not in old)
+    title = after.title if after.title != before.title else ""
+    meta = after.meta_description if after.meta_description != before.meta_description else ""
+    if not (title or meta or body):
+        return after
+    changed = after.model_copy(update={"title": title, "meta_description": meta, "markdown": body})
+    try:
+        issues = find_issues(changed, src, session_id)
+    except _DOWN:
+        issues = code_findings(f"{title}\n\n{meta}\n\n{body}", src)
+    upd = {}
+    for name, text in (("title", title), ("meta_description", meta), ("markdown", body)):
+        if text and any(_norm(i.quote) in _norm(text) for i in issues):
+            upd[name] = getattr(before, name)
+    return after.model_copy(update=upd) if upd else after
+
+
+def check_and_fix(
+    draft: Draft, src: Sources, *, session_id: str | None = None,
+    revise: Callable[[Draft, list[str], Callable[[str], bool]], Draft] | None = None,
+) -> tuple[Draft, FactReport]:
+    """Returns the corrected draft and what was done. Never raises for LLM outages: report.checked says if it ran.
+
+    revise(draft, notes, only): the writer's one try at claims that rewriting could not fix, before they are cut.
+    """
+
+    def fix(b: str, mine: list[FactIssue]) -> str:
+        return _rewrite(b, mine, src, session_id, line=b.startswith("#")) or (b if revise else "")
+
     report = FactReport(has_sources=bool(src.primary))
     try:
         issues = find_issues(draft, src, session_id)
-        report.found = [f"{i.why}: {trim(' '.join(i.quote.split()), 160)}" for i in issues]
+        report.found = [_note(i) for i in issues]
         for _ in range(FIX_ROUNDS):
             if not issues:
                 break
             draft = _fix_meta(draft, issues, src, session_id)
-            draft = _apply(draft, issues, lambda b, mine: _rewrite(b, mine, src, session_id, line=b.startswith("#")))
+            draft = _apply(draft, issues, fix)
+            issues = find_issues(draft, src, session_id)
+        if issues and revise:
+            notes = [f"Not supported by the sources ({i.why}), remove it or replace it with what they show, and keep the "
+                     f"part complete without it: {trim(i.quote, 400)}" for i in issues]
+            draft = revise(draft, notes, lambda sec: any(_norm(i.quote) in _norm(sec) for i in issues))
             issues = find_issues(draft, src, session_id)
         if issues:
-            draft = _apply(draft, issues, _cut)
+            kept = _apply(draft, issues, _cut)
+            if not kept.markdown.strip():  # never hand an empty post to the owner
+                report.unresolved = ["the whole post: no claim in it could be backed up by the sources"]
+                report.checked = True
+                return draft, report
+            draft = kept
             head = [draft.title, draft.meta_description, *(b for b in split_blocks(draft.markdown) if b.startswith("#"))]
             report.removed = len(issues)
             report.unresolved = [h for h in head if h and any(_in(i, h) for i in issues)]
