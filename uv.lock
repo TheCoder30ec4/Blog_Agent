@@ -94,13 +94,16 @@ dependencies = [
     { name = "langchain-openai" },
     { name = "langgraph-checkpoint-sqlite" },
     { name = "markdown" },
+    { name = "mcp" },
     { name = "neonize" },
     { name = "openai" },
     { name = "pathspec" },
     { name = "pocketflow" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
+    { name = "starlette" },
     { name = "trafilatura" },
+    { name = "uvicorn" },
 ]
 
 [package.dev-dependencies]
@@ -120,13 +123,16 @@ requires-dist = [
     { name = "langchain-openai", specifier = ">=1.8.9" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3.2.0" },
     { name = "markdown", specifier = ">=3.11.4" },
+    { name = "mcp", specifier = ">=1.30.0" },
     { name = "neonize", specifier = ">=0.12.4" },
     { name = "openai", specifier = ">=3.68.0" },
     { name = "pathspec", specifier = ">=1.1.1" },
     { name = "pocketflow", specifier = ">=0.0.3" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "pyyaml", specifier = ">=6.0.4" },
+    { name = "starlette", specifier = ">=1.10.0" },
     { name = "trafilatura", specifier = ">=2.4.0" },
+    { name = "uvicorn", specifier = ">=0.56.0" },
 ]
 
 [package.metadata.requires-dev]

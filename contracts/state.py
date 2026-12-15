@@ -6,8 +6,17 @@ from typing import Literal, TypedDict
 
 from pydantic import BaseModel, Field
 
+Network = Literal["blog", "linkedin", "x"]
+
 __all__ = [
     "BlogState",
+    "BrowserResult",
+    "FeedbackRoute",
+    "Network",
+    "SimReport",
+    "SocialPost",
+    "SocialResult",
+    "StyleChoice",
     "Chapter",
     "Critique",
     "Draft",
@@ -111,6 +120,7 @@ class Draft(BaseModel):
     tags: list[str] = Field(default_factory=list)
     version: int = 1
     hero_image: str = ""  # post cover; set by media node; https URL on CSP hosts
+    cover_style: str = ""  # StyleChoice.cover_style the cover was made with
 
 
 class Critique(BaseModel):
@@ -128,6 +138,7 @@ class MediaItem(BaseModel):
     license: str = ""
     source: str = ""
     placement_hint: str = ""
+    template: str = ""  # meme template name, for variety tracking
 
 
 class SeoCheck(BaseModel):
@@ -233,6 +244,66 @@ class Reflection(BaseModel):
     rationale: str = ""
 
 
+class SocialPost(BaseModel):
+    network: Literal["linkedin", "x"]
+    text: str
+    version: int = 1
+    link: str = ""
+
+
+class SimReport(BaseModel):
+    """MiroFish audience simulation result for one network."""
+
+    network: Network
+    status: Literal["done", "failed", "off"] = "off"
+    score: int | None = Field(default=None, ge=0, le=100)
+    passed: bool | None = None
+    agents: int = 0
+    rounds: int = 0
+    likes: int = 0
+    dislikes: int = 0
+    reposts: int = 0
+    comments: int = 0
+    engaged: int = 0
+    reactions: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class BrowserResult(BaseModel):
+    task_id: str = ""
+    status: Literal["done", "blocked", "stopped", "failed", "timeout", "unavailable"]
+    summary: str = ""
+    data: dict | list | None = None
+    missing: list[str] = Field(default_factory=list)
+    sources: list[dict[str, str]] = Field(default_factory=list)
+    reason: str = ""
+    error: str = ""
+    cost_usd: float = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "done"
+
+
+class FeedbackRoute(BaseModel):
+    target: Literal["text", "media", "topic", "text_and_media"]
+    media_request: str = ""
+    topic: str = ""
+
+
+class StyleChoice(BaseModel):
+    format: str
+    opening: str
+    cover_style: str
+
+
+class SocialResult(BaseModel):
+    network: Literal["linkedin", "x"]
+    status: Literal["posted", "unconfirmed", "failed", "skipped"]
+    url: str = ""
+    note: str = ""
+
+
 class BlogState(TypedDict, total=False):
     thread_id: str
     repo_hint: str
@@ -259,3 +330,11 @@ class BlogState(TypedDict, total=False):
     best: BestDraft | None
     fact_check: FactReport | None
     owner_notes: list[str]  # review feedback: the owner's own words count as a source
+    feedback_route: FeedbackRoute | None
+    media_shown: list[str]
+    media_attempt: int
+    style: StyleChoice | None
+    social: list[SocialPost]
+    sims: list[SimReport]
+    networks: list[str]
+    social_results: list[SocialResult]

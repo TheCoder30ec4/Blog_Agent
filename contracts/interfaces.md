@@ -155,3 +155,74 @@ recheck(before: Draft, after: Draft, src: Sources, *, session_id: str | None = N
 `run_planning` and `run_writing` also take `sources: Sources | None` (real repo files); `run_writing` takes `repo_url: str`. New state keys: `fact_check`, `best`, `owner_notes`.
 
 `revise(draft, notes: list[str], *, sources=None, only=None, session_id) -> Draft` in agents/writing_agent.py edits a draft section by section.
+
+## MarketMe modules
+
+New models in `contracts/state.py`: `Network`, `SocialPost`, `SocialResult`, `SimReport`, `BrowserResult`, `FeedbackRoute`, `StyleChoice`; `MediaItem.template`, `Draft.cover_style`; BlogState keys `feedback_route`, `media_shown`, `media_attempt`, `style`, `social`, `sims`, `networks`, `social_results`. All new fields are defaulted, so old checkpoints load.
+
+```python
+# agents/utils/store.py  (SQLite WAL at <BLOG_AGENT_RUNS_DIR or ./runs>/agent.sqlite; thread-safe; every text/JSON is redact()ed first)
+get_store() -> Store                 # cached singleton; reset_store() closes it (tests)
+Store(path=None); close()
+add_event(text, *, run_id="", kind="log", level="info", stage="", data=None) -> int
+events(after_id=0, run_id=None, kind=None, level=None, limit=200, newest=False) -> list[dict]   # ascending id; newest=True = latest `limit` rows, still ascending
+add_message(text, *, direction: "in"|"out", via: "whatsapp"|"dashboard"|"agent", run_id="", document="", delivered=True) -> int
+messages(after_id=0, limit=200, newest=False) -> list[dict]
+upsert_run(run_id, *, title=None, source=None, status=None, stage=None); runs(limit=50); run(run_id) -> dict|None
+save_post(run_id, network, *, version, text, status, title="", image="", url="", preview_url="", sim=None)   # upsert by (run_id, network)
+posts(run_id=None, status=None, limit=100); get_post(run_id, network) -> dict|None
+claim_publish(run_id, network, version) -> bool    # True exactly once per (run_id, network) until release_publish(run_id, network)
+publish_claim(run_id, network) -> dict|None
+use_media(run_id, key, kind, template=""); recent_media(posts=10, exclude_run=None) -> list[dict]   # {run_id,key,kind,template} of the last N distinct runs, newest first
+use_style(run_id, style); recent_styles(posts=5, exclude_run=None) -> list[StyleChoice]   # newest first, latest style per run
+add_browser_task(run_id, purpose, url, goal) -> int; finish_browser_task(id, result: BrowserResult); browser_tasks(limit=50)
+add_sim(run_id, report: SimReport); sims(run_id=None, limit=50); prune(days=90) -> int   # events only
+
+# agents/utils/redact.py
+redact(text) -> str    # secret setting values (len>=6, incl. owner WhatsApp number), api_key=/key= values, Bearer and jev_ tokens -> ***
+
+# agents/utils/settings.py (new)
+browser_mcp_url, browser_mcp_api_key*, browser_cf_access_client_id*/_secret*   # CF keys default to CF_ACCESS_*, copied before the Groq branch blanks them
+research_sites (str) / research_hosts -> tuple[str, ...]; mirofish_url ("" = off); x_handle; linkedin_profile_url; app_name
+dashboard_password*, dashboard_host, dashboard_public_url
+# typed int properties (ValueError naming the env var on bad input): mirofish_bar 0-100, mirofish_agents, mirofish_rounds, mirofish_timeout_s, dashboard_port
+# (* = secret)
+
+# agents/tools/browser_tool.py
+configured() -> bool
+run_task(url, goal, *, allowed_hosts=(), max_steps=60, timeout_s=600, purpose="research"|"post"|"verify", run_id="") -> BrowserResult
+    # never raises for task problems; recorded in the store; credentials sent only to the configured host
+research(topic, *, sites=None, max_sites=4, run_id="") -> list[BrowserResult]   # read-only, at most 2 goal rewrites
+
+# agents/tools/mirofish.py
+simulate(text, *, network, background="", run_id="") -> SimReport   # never raises; status "off" when MIROFISH_URL is empty
+
+# agents/tools/channel_hub.py
+class StaleVersion(Exception): ...
+class ChannelHub(whatsapp: Channel | None, store):   # implements Channel
+    send_text(text); send_document(path, caption); wait_for_reply(timeout_s)
+    submit(text, *, via="dashboard", run_id="", version=None) -> None   # raises StaleVersion if version != the post awaiting review
+    whatsapp_state() -> {"state": "off|connecting|qr|connected|disconnected", "qr": str|None}
+    # every message both ways is stored; dashboard messages are mirrored to WhatsApp
+
+# dashboard/app.py
+create_app(hub, store, settings) -> Starlette
+# dashboard/server.py
+start(hub, store, settings) -> handle with stop()
+
+# agents/feedback.py
+route_feedback(text, *, session_id) -> FeedbackRoute
+
+# agents/variety.py
+MEDIA_WINDOW = 10; STYLE_WINDOW = 5
+pick_style(store, run_id) -> StyleChoice; style_prompt(style) -> str
+
+# agents/social_agent.py
+write_social(source, network, *, link, style, sources, feedback=None, session_id) -> SocialPost
+
+# agents/tools/social_tool.py
+publish_social(post, *, approved_version, run_id, store) -> SocialResult
+    # refuses a version mismatch; uses claim_publish; an unclear result is "unconfirmed" and never retried
+```
+
+Review replies for the package: `approve` | `approve <network>` | `skip <network>` | `changes: <text>` | `changes <network>: <text>` | `stop`.
