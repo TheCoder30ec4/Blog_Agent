@@ -245,10 +245,12 @@ def cmd_redo(args) -> None:
         _finish(ch, code)
 
 
-def handle_message(text: str, action: str, args, graph, ch) -> None:
+def handle_message(text: str, action: str, args, graph, ch, waiting: Waiting | None = None) -> None:
     """One WhatsApp command in `serve`: new <github url|link|topic> | redo-media <thread> | status."""
     word, _, rest = text.strip().partition(" ")
     word, rest = word.lower(), rest.strip()
+    if waiting and _waiting_reply(text.strip(), word, rest, args, graph, ch, waiting):
+        return
     if word in ("new", "start", "post") and not (word == "post" and rest.lower() == "my work"):
         if word == "post" and not rest:
             ch.send_text("Usage: post <github url | link | topic>")
@@ -344,29 +346,85 @@ def start_dashboard(hub, store, settings):
         return None
 
 
-def _resume_waiting(graph, store, hub, args) -> None:
-    """After a restart: listen again for the newest run paused at review, resend its review line, list the others."""
+def find_waiting(graph, store) -> list[dict]:
+    """Runs paused at a review, newest first: from the store and from the 10 newest checkpoint threads
+    (drafts made before the store existed). Each: run_id, title, version, preview."""
     from workflow import _config, _pending_payload
 
-    waiting = []
-    for rid in dict.fromkeys(p["run_id"] for p in store.posts(status="awaiting_review")):
+    ids = list(dict.fromkeys(p["run_id"] for p in store.posts(status="awaiting_review")))
+    try:
+        con = graph.checkpointer.conn
+        rows = con.execute("select thread_id, max(checkpoint_id) from checkpoints group by thread_id "
+                           "order by 2 desc limit 10").fetchall()
+        ids += [r[0] for r in rows if r[0] not in ids]
+    except Exception:  # noqa: BLE001  no checkpoint DB or a different saver: the store list alone
+        pass
+    out = []
+    for rid in ids:
         try:
-            snap = graph.get_state(_config(rid, {}))
             pay = _pending_payload(graph, _config(rid, {}))
-        except Exception:  # noqa: BLE001  a broken checkpoint must not stop serve
+            if pay and pay.get("kind") == "review":
+                vals = graph.get_state(_config(rid, {})).values or {}
+                title = getattr(vals.get("draft"), "title", "") or (store.run(rid) or {}).get("title") or rid
+                prev = str(pay.get("preview_url") or "")
+                out.append({"run_id": rid, "title": title, "version": pay.get("draft_version"),
+                            "preview": prev if prev.startswith("https://") else ""})
+        except Exception:  # noqa: BLE001  one broken checkpoint must not stop serve
             continue
-        if pay and pay.get("kind") == "review":
-            waiting.append((rid, snap, pay))
-    if not waiting:
-        return
-    rid, snap, pay = waiting[0]
-    others = [r for r, _, _ in waiting[1:]]
-    hub.send_text(f"Back online. Draft v{pay.get('draft_version')} of run {rid} still waits for review: "
-                  "reply approve, changes: ... or stop." + (f" Also waiting (resume <run> <reply>): {', '.join(others)}." if others else ""))
-    pend = [i for t in snap.tasks for i in t.interrupts]
-    inj = _inj(hub)
-    with _tracked(graph, rid, (store.run(rid) or {}).get("title") or rid, hub):
-        drive(graph, rid, {**snap.values, "__interrupt__": pend}, **inj)
+    return out
+
+
+class Waiting:
+    """Drafts waiting for the owner after a restart. The newest is `current`: a plain review reply goes there."""
+
+    def __init__(self, items: list[dict]) -> None:
+        self.items = {w["run_id"]: w for w in items}
+        self.current = items[0]["run_id"] if items else ""
+
+
+def _announce(graph, store, hub) -> Waiting:
+    """One line per waiting run; they also show in Runs and Overview. Nothing is resumed until the owner replies."""
+    w = Waiting(find_waiting(graph, store))
+    for item in w.items.values():
+        store.upsert_run(item["run_id"], title=item["title"], status="running", stage="review")
+        hub.send_text(f"Waiting for you: \"{item['title']}\" draft v{item['version']}, run {item['run_id']}"
+                      + (f", preview {item['preview']}" if item["preview"] else "") + ".")
+    if w.items:
+        extra = len(w.items) > 1
+        hub.send_text(f"Reply approve / changes: ... / stop for {w.current}" + ("; for the others send 'resume <run> <reply>'." if extra else "."))
+    return w
+
+
+def _is_review_text(text: str) -> bool:
+    from nodes.social_node import parse_package
+
+    return parse_package(text)[0] != "unknown"
+
+
+def _resume_review(rid: str, text: str, args, graph, ch, waiting: Waiting) -> None:
+    from workflow import resume_pipeline
+
+    w = waiting.items.pop(rid)
+    if waiting.current == rid:
+        waiting.current = ""
+    inj = _inj(ch)
+    with _tracked(graph, rid, w["title"], ch):
+        drive(graph, rid, resume_pipeline(rid, text, graph=graph, **inj), **inj)
+
+
+def _waiting_reply(text: str, word: str, rest: str, args, graph, ch, waiting: Waiting) -> bool:
+    """True when the message was a review reply for a run that was announced as waiting."""
+    if word == "resume":
+        rid, _, reply = rest.partition(" ")
+        if rid in waiting.items and reply.strip():
+            _resume_review(rid, reply.strip(), args, graph, ch, waiting)
+        else:
+            ch.send_text("Usage: resume <run id from the list> <approve | changes: ... | stop>")
+        return True
+    if waiting.current and _is_review_text(text):
+        _resume_review(waiting.current, text, args, graph, ch, waiting)
+        return True
+    return False
 
 
 def cmd_serve(args) -> None:
@@ -385,13 +443,13 @@ def cmd_serve(args) -> None:
     graph = build_graph(sqlite_saver())
     hub.send_text(HELP)
     try:
-        _resume_waiting(graph, store, hub, args)
+        waiting = _announce(graph, store, hub)
         while True:
             r = hub.wait_for_reply(60)
             if r is None:
                 continue
             try:
-                handle_message(r.text, r.action, args, graph, hub)
+                handle_message(r.text, r.action, args, graph, hub, waiting)
             except Exception as e:  # noqa: BLE001 — one failed run must not kill the server
                 logging.getLogger(__name__).error("run failed: %s: %s", type(e).__name__, e)
                 hub.send_text(f"❌ Run failed ({type(e).__name__}). Details are in the logs.")

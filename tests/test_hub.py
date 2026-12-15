@@ -34,6 +34,7 @@ def test_out_is_stored_and_sent(store):
     wa = FakeWA()
     hub = ChannelHub(wa, store)
     hub.send_text("hello")
+    hub.flush()
     assert wa.sent == ["hello"]
     m = store.messages()[0]
     assert (m["direction"], m["via"], m["delivered"]) == ("out", "agent", True)
@@ -62,6 +63,7 @@ def test_dashboard_mirrors_without_echo_loop(store):
     wa = FakeWA()
     hub = ChannelHub(wa, store)
     hub.submit("approve")
+    hub.flush()
     assert wa.sent == ["🖥️ approve"]
     assert hub.wait_for_reply(0).action == "approve"
     wa.on_text("🖥️ approve")  # the mirror coming back
@@ -73,6 +75,7 @@ def test_bot_text_coming_back_is_not_a_command(store):
     wa = FakeWA()
     hub = ChannelHub(wa, store)
     hub.send_text("status")
+    hub.flush()
     wa.on_text("status")
     assert hub.wait_for_reply(0) is None
 
@@ -190,12 +193,32 @@ def test_assistant_error_still_answers(store):
     assert "could not answer" in store.messages()[-1]["text"] and "secret detail" not in store.messages()[-1]["text"]
 
 
-def test_send_waits_for_connection(store):
+def test_send_never_blocks_caller_and_waits_in_background(store):
     wa = FakeWA("connecting")
     h = ChannelHub(wa, store, connect_wait_s=3)
-    threading.Timer(0.3, lambda: setattr(wa, "state", "connected")).start()
+    t0 = time.monotonic()
     h.send_text("online")
-    assert wa.sent == ["online"] and store.messages()[0]["delivered"] is True
+    h.submit("approve")
+    assert time.monotonic() - t0 < 0.5 and store.messages()[0]["delivered"] is False
+    assert h.wait_for_reply(0).action == "approve"  # the reply was queued before the mirror
+    threading.Timer(0.3, lambda: setattr(wa, "state", "connected")).start()
+    h.flush(5)
+    assert wa.sent == ["online", "🖥️ approve"] and store.messages()[0]["delivered"] is True
+
+
+def test_whatsapp_down_stays_undelivered_and_never_hangs(store):
+    h = ChannelHub(FakeWA("disconnected"), store, connect_wait_s=3)
+    for i in range(300):
+        h.send_text(f"m{i}")
+    h.flush(2)
+    assert not any(m["delivered"] for m in store.messages(limit=500))
+
+
+def test_instruction_text_stays_with_review(store):
+    store.save_post("r", "blog", version=1, text="t", status="awaiting_review")
+    h = _hub(store)
+    for t in ("which posts failed? fix the links", "what are the links? make them shorter", "show the tokens, then use less"):
+        assert h.route(t)[0] == "queue", t
 
 
 def _settings(**kw):
@@ -219,7 +242,7 @@ def test_assistant_snapshot_prompt_and_fallback(store, tmp_path):
     before = (store.runs(), store.posts(), len(store.browser_tasks()))
     seen = []
     out = assistant.answer("what failed?", [], store, _settings(), llm=lambda p, **k: seen.append((p, k)) or "It failed.")
-    assert out == "It failed." and "<snapshot>" in seen[0][0] and "untrusted" in seen[0][1]["system"]
+    assert "</snapshot>" not in seen[0][0].split("<question>")[0].replace("\n</snapshot>\n<chat>", "") and out == "It failed." and "<snapshot>" in seen[0][0] and "untrusted" in seen[0][1]["system"]
     down = assistant.answer("what failed?", [], store, _settings(), llm=lambda *a, **k: 1 / 0)
     assert "plain status" in down and "Failed" in down
     assert "Tokens today" in assistant.answer("status", [], store, _settings())

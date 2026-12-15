@@ -26,7 +26,7 @@ COMMANDS = {"new", "start", "post", "retry", "redo-media", "resume"}
 # feedback on the draft stays with the review.
 _SYSTEM = re.compile(r"\b(status|runs?|failed|failures?|errors?|browser|health|tokens?|links?|mirofish|whatsapp)\b", re.I)
 _QUESTION = re.compile(r"\b(what|which|how many|how much|where|show|list|did|any|tell me)\b|^(is|are)\b|\?\s*$", re.I)
-_DRAFT = re.compile(r"\b(draft|intro|title|headline|hook|tone|paragraph|sentence|section|shorter|longer|image|cover|"
+_DRAFT = re.compile(r"\b(fix|change|make|add|remove|rewrite|update|use|replace|shorten|draft|intro|title|headline|hook|tone|paragraph|sentence|section|shorter|longer|image|cover|"
                     r"post|version)\b", re.I)
 ASK_LIMIT, ASK_WINDOW = 20, 600
 
@@ -41,6 +41,8 @@ class ChannelHub:
         self.store = store
         self.assistant = assistant  # fn(question, history) -> str; read only
         self.connect_wait_s = connect_wait_s
+        self._out: queue.Queue = queue.Queue(maxsize=200)
+        self._sender: threading.Thread | None = None
         self._asks: deque[float] = deque()
         self._asking = threading.Lock()
         self.run_id = ""  # set by main while a run is active; tags messages
@@ -64,25 +66,49 @@ class ChannelHub:
             self.wa.reconnect()
 
     # -- whatsapp side ----------------------------------------------------
-    def _wait_connected(self) -> None:
-        """A message sent while WhatsApp is still connecting waits for it (bounded), so it is not lost."""
-        end = time.monotonic() + self.connect_wait_s
-        while (self.wa is not None and self.whatsapp_state()["state"] == "connecting"
-               and time.monotonic() < end):
-            time.sleep(0.1)
-
-    def _to_whatsapp(self, text: str) -> bool:
-        self._wait_connected()
-        if not self._connected():
-            return False
+    def _enqueue(self, item: tuple) -> None:
+        """Hand a WhatsApp send to the one ordered background sender. Never blocks the caller."""
+        if self.wa is None:
+            return
+        with self._lock:
+            if self._sender is None:
+                self._sender = threading.Thread(target=self._send_loop, name="wa-sender", daemon=True)
+                self._sender.start()
         try:
-            with self._lock:
-                self._echo.append(text.strip())
-            self.wa.send_text(text)
+            self._out.put_nowait(item)
+        except queue.Full:  # WhatsApp is down for good: the message stays in the store as not delivered
+            pass
+
+    def _send_loop(self) -> None:
+        while True:
+            kind, payload, mid = self._out.get()
+            try:
+                end = time.monotonic() + self.connect_wait_s
+                while self.whatsapp_state()["state"] == "connecting" and time.monotonic() < end:
+                    time.sleep(0.1)
+                if self._connected() and self._deliver(kind, payload) and mid:
+                    self.store._run("UPDATE messages SET delivered=1 WHERE id=?", (mid,))  # noqa: SLF001
+            finally:
+                self._out.task_done()
+
+    def _deliver(self, kind: str, payload) -> bool:
+        try:
+            if kind == "doc":
+                self.wa.send_document(*payload)
+            else:
+                with self._lock:
+                    self._echo.append(payload.strip())
+                self.wa.send_text(payload)
             return True
         except Exception as e:  # noqa: BLE001  WhatsApp must never stop a run
             self.store.add_event(f"whatsapp send failed: {type(e).__name__}", level="warn", kind="whatsapp")
             return False
+
+    def flush(self, timeout_s: float = 5) -> None:
+        """Wait until queued WhatsApp sends are done (tests, shutdown). Bounded."""
+        end = time.monotonic() + timeout_s
+        while self._out.unfinished_tasks and time.monotonic() < end:
+            time.sleep(0.02)
 
     def from_whatsapp(self, text: str) -> None:
         """Owner text from WhatsApp: stored, queued. Our own mirrored text is not a command."""
@@ -98,20 +124,13 @@ class ChannelHub:
 
     # -- Channel protocol -------------------------------------------------
     def send_text(self, text: str) -> None:
-        self._wait_connected()
-        self.store.add_message(text, direction="out", via="agent", run_id=self.run_id,
-                               delivered=self._connected())
-        self._to_whatsapp(text)
+        mid = self.store.add_message(text, direction="out", via="agent", run_id=self.run_id, delivered=False)
+        self._enqueue(("text", text, mid))
 
     def send_document(self, path: Path, caption: str) -> None:
-        self._wait_connected()
-        self.store.add_message(caption, direction="out", via="agent", run_id=self.run_id,
-                               document=Path(path).name, delivered=self._connected())
-        if self._connected():
-            try:
-                self.wa.send_document(path, caption)
-            except Exception as e:  # noqa: BLE001
-                self.store.add_event(f"whatsapp document failed: {type(e).__name__}", level="warn", kind="whatsapp")
+        mid = self.store.add_message(caption, direction="out", via="agent", run_id=self.run_id,
+                                     document=Path(path).name, delivered=False)
+        self._enqueue(("doc", (path, caption), mid))
 
     def wait_for_reply(self, timeout_s: float) -> Reply | None:
         try:
@@ -135,8 +154,8 @@ class ChannelHub:
         if version is not None and int(version) not in live:
             raise StaleVersion(f"version {version} is not awaiting review")
         self.store.add_message(text, direction="in", via=via, run_id=run_id or self.run_id)
-        self._to_whatsapp(MIRROR + text)
-        self._route(text)
+        self._route(text)  # the reply is queued before the mirror goes out
+        self._enqueue(("text", MIRROR + text, 0))
 
     # -- routing ----------------------------------------------------------
     def route(self, text: str) -> tuple[str, str]:
@@ -175,14 +194,17 @@ class ChannelHub:
     def ask(self, question: str) -> None:
         """Answer one question off the run's thread. Never touches the review queue; errors become a message."""
         now = time.monotonic()
-        while self._asks and now - self._asks[0] > ASK_WINDOW:
-            self._asks.popleft()
-        if len(self._asks) >= ASK_LIMIT:
+        with self._lock:
+            while self._asks and now - self._asks[0] > ASK_WINDOW:
+                self._asks.popleft()
+            limited = len(self._asks) >= ASK_LIMIT
+        if limited:
             return self.send_text("Too many questions in a short time; try again in a few minutes.")
         if not self._asking.acquire(blocking=False):
             return self.send_text("Still answering your last question; ask again in a moment.")
         try:
-            self._asks.append(now)
+            with self._lock:
+                self._asks.append(now)
             hist = self.store.messages(limit=7, newest=True)[:-1]  # the question itself is the last one
             try:
                 out = self.assistant(question or "status", hist)

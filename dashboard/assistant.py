@@ -118,7 +118,7 @@ def answer(question: str, history: list[dict], store, settings, wa_state: str = 
     if question.strip().lower().rstrip("?!. ") == "status":
         return plain(snap)
     chat = "\n".join(f"{'owner' if m['direction'] == 'in' else 'you'}: {_cut(m['text'], 300)}" for m in history[-6:])
-    prompt = (f"<snapshot>\n{json.dumps(snap, indent=1, default=str)}\n</snapshot>\n<chat>\n{chat}\n</chat>\n"
+    prompt = (f"<snapshot>\n{json.dumps(snap, indent=1, default=str).replace('<', '\\u003c')}\n</snapshot>\n<chat>\n{chat}\n</chat>\n"
               f"<question>\n{_cut(question, 500)}\n</question>")
     try:
         if llm is None:

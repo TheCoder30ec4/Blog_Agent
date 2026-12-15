@@ -178,7 +178,7 @@ def create_app(hub, store, settings) -> Starlette:
             b = await req.json()
             text = str(b.get("text", ""))
             ver = b.get("version")
-            hub.submit(text, run_id=str(b.get("run_id") or ""), version=int(ver) if ver is not None else None)
+            await asyncio.to_thread(hub.submit, text, run_id=str(b.get("run_id") or ""), version=int(ver) if ver is not None else None)
         except StaleVersion as e:
             return JSONResponse({"error": "stale", "detail": str(e)}, status_code=409)
         except (ValueError, TypeError, AttributeError) as e:
@@ -229,7 +229,7 @@ def create_app(hub, store, settings) -> Starlette:
                         "changes": f"changes {network}: {note}"}[action]
                 if action == "changes" and not note:
                     return JSONResponse({"error": "say what to change"}, status_code=400)
-            hub.submit(text, run_id=run_id, version=ver, network=None if network == "all" else network)
+            await asyncio.to_thread(hub.submit, text, run_id=run_id, version=ver, network=None if network == "all" else network)
         except StaleVersion as e:
             return JSONResponse({"error": "stale", "detail": str(e)}, status_code=409)
         except (ValueError, TypeError, KeyError, AttributeError) as e:
