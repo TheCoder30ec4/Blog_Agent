@@ -39,6 +39,13 @@ RUN sed -i 's/semaphore=30,/semaphore=max(1, int(os.environ.get("MIROFISH_LLM_CO
 RUN sed -i 's/"--config", config_path,  # Use full config file path/&\n                "--no-wait",/' \
       app/services/simulation_runner.py \
  && grep -qF '"--no-wait",' app/services/simulation_runner.py || { echo "patch failed: --no-wait not added" >&2; exit 1; }
+# Patch 3: the simulated clock starts at hour 0 but agents are active about 18-23, so nobody acts in a short run.
+# MIROFISH_ALL_AWAKE=1 wakes everyone; MIROFISH_MAX_AWAKE caps how many act per round (cost).
+RUN sed -i 's/^        ) if candidates else \[\]$/&\n        if os.environ.get("MIROFISH_ALL_AWAKE") == "1":\n            selected_ids = [c.get("agent_id", 0) for c in agent_configs]\n        selected_ids = selected_ids[:max(1, int(os.environ.get("MIROFISH_MAX_AWAKE") or "10"))]/' \
+      scripts/run_twitter_simulation.py scripts/run_reddit_simulation.py \
+ && for f in scripts/run_twitter_simulation.py scripts/run_reddit_simulation.py; do \
+      grep -qF 'MIROFISH_ALL_AWAKE' "$f" && grep -qF 'MIROFISH_MAX_AWAKE' "$f" || { echo "patch failed: awake patch not applied in $f" >&2; exit 1; }; \
+    done
 RUN useradd --create-home --uid 1000 mirofish \
  && mkdir -p uploads logs && chown mirofish:mirofish uploads logs
 # OASIS makedirs its default db dir inside the root-owned venv.
