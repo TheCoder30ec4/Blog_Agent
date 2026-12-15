@@ -60,12 +60,23 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
+def _scrub(o: Any) -> Any:
+    """Redact strings and dict keys before json.dumps escapes them (a quote or newline would hide a secret)."""
+    if isinstance(o, str):
+        return redact(o)
+    if isinstance(o, dict):
+        return {(redact(k) if isinstance(k, str) else k): _scrub(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_scrub(v) for v in o]
+    return o
+
+
 def _dump(obj: Any) -> str | None:
     if obj is None:
         return None
     if hasattr(obj, "model_dump"):
         obj = obj.model_dump(mode="json")
-    return redact(json.dumps(obj, default=str, ensure_ascii=False))
+    return json.dumps(_scrub(obj), default=str, ensure_ascii=False)
 
 
 def _load(raw: str | None) -> Any:

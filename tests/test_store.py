@@ -157,3 +157,34 @@ def test_browser_cf_keys_survive_groq(monkeypatch):
     monkeypatch.setenv("BROWSER_CF_ACCESS_CLIENT_ID", "own-id-test")
     assert load_settings().browser_cf_access_client_id == "own-id-test"
     assert "cf-secret-test" not in repr(s)
+
+
+def test_redact_survives_broken_settings(monkeypatch, tmp_path):
+    from agents.utils.settings import get_settings
+
+    env = tmp_path / "f.env"
+    env.write_text("DEVTO_API_KEY=file-secret-value\n")
+    monkeypatch.setenv("BLOG_AGENT_ENV", str(env))
+    monkeypatch.setenv("LLM_PROVIDER", "GROQ")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    get_settings.cache_clear()
+    with pytest.raises(ValueError):
+        get_settings()
+    st = get_store()
+    st.add_event("a sk-test-secret b file-secret-value c Bearer abc.def")
+    t = st.events()[0]["text"]
+    assert t == "a *** b *** c Bearer ***"
+
+
+def test_secret_with_json_special_chars(monkeypatch):
+    from agents.utils.settings import get_settings
+
+    sec = 'pa"ss\\wo\nrd'
+    monkeypatch.setenv("GITHUB_TOKEN", sec)
+    get_settings.cache_clear()
+    st = get_store()
+    st.add_event("x", data={"v": f"is {sec}!", sec: [sec]})
+    st.save_post("r", "x", version=1, text="t", status="d", sim={"n": sec})
+    d = st.events()[0]["data"]
+    assert d == {"v": "is ***!", "***": ["***"]}
+    assert st.get_post("r", "x")["sim"] == {"n": "***"}
