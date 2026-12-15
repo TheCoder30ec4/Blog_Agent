@@ -54,7 +54,7 @@ def c(env):
     return env.client
 
 
-GETS = ["/", "/api/messages", "/api/runs", "/api/events", "/api/posts", "/api/browser", "/api/health", "/api/stream?once=1"]
+GETS = ["/", "/api/messages", "/api/runs", "/api/events", "/api/posts", "/api/browser", "/api/health", "/api/overview", "/api/stream?once=1"]
 POSTS = ["/api/messages", "/api/posts/r/blog/approve", "/api/whatsapp/reconnect"]
 
 
@@ -285,3 +285,33 @@ def test_runs_posts_browser_listing(env, c):
     assert c.get("/api/runs").json()["runs"][0]["stage"] == "writing"
     assert c.get("/api/events?level=warn").json() == {"events": []}
     assert c.get("/api/browser").json() == {"tasks": []}
+
+
+def test_overview_tokens_links_and_https(env, c, tmp_path, monkeypatch):
+    runs = tmp_path / "runs"
+    monkeypatch.setenv("BLOG_AGENT_RUNS_DIR", str(runs))
+    today = __import__("datetime").datetime.now(__import__("datetime").UTC).strftime("%Y-%m-%d")
+    for folder, body in {
+        "blog-1": f'{{"ts":"{today}T01:00:00","model":"m1","ok":true,"usage":{{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}}\n'
+                  'not json\n{"ts":"2020-01-01T00:00:00","model":"m2","ok":false}\n',
+        "smoke-9": f'{{"ts":"{today}T02:00:00","model":"m1","ok":true,"usage":{{"input_tokens":1,"output_tokens":2}}}}\n',
+    }.items():
+        (runs / folder).mkdir(parents=True)
+        (runs / folder / "llm.jsonl").write_text(body)
+    env.store.upsert_run("blog-1", title="One", status="running")
+    env.store.save_post("blog-1", "x", version=1, text="t", status="published", title=XSS, url="https://x.com/a/1")
+    env.store.save_post("blog-1", "linkedin", version=1, text="t", status="published", title="L", url="javascript:alert(1)")
+    env.store.save_post("blog-1", "blog", version=2, text="t", status="awaiting_review")
+    env.store.add_browser_task("blog-1", "research", "https://e.com", "g")
+    d = c.get("/api/overview").json()
+    assert d["tokens"]["today"] == {"input": 11, "output": 7, "calls": 2, "failed": 0}
+    assert d["tokens"]["all"]["calls"] == 3 and d["tokens"]["all"]["failed"] == 1
+    assert {k for k, _ in d["tokens"]["runs"]} == {"blog-1", "other"}
+    assert d["running"] == 1 and d["awaiting"][0]["network"] == "blog" and d["published"]["x"] == 1
+    urls = {x["network"]: x["url"] for x in d["links"]}
+    assert urls["x"] == "https://x.com/a/1" and urls["linkedin"] == ""  # only https is ever a link
+
+
+def test_overview_is_first_tab(c):
+    assert 'data-tab="overview"' in c.get("/").text
+    assert 'location.hash.slice(1) || "overview"' in c.get("/static/app.js").text

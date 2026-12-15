@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import os
 import platform
 from html import escape
 from pathlib import Path
@@ -18,6 +19,8 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from agents.tools.channel_hub import StaleVersion
+from agents.utils.settings import REPO_ROOT
+from dashboard import overview as ov
 from dashboard import security as sec
 
 STATIC = Path(__file__).parent / "static"
@@ -75,7 +78,7 @@ def _login_html(name: str, error: str = "") -> HTMLResponse:
 def _shell(name: str) -> HTMLResponse:
     n = escape(name)
     tabs = "".join(f'<a href="#{t}" data-tab="{t}">{t.capitalize() if t != "browser" else "Browser tasks"}</a>'
-                   for t in ("chat", "runs", "posts", "logs", "browser", "health"))
+                   for t in ("overview", "chat", "runs", "posts", "logs", "browser", "health"))
     return _page(n, (
         f'<header class="bar"><strong class="brand">{n}</strong>'
         f'<nav aria-label="Views">{tabs}</nav>'
@@ -83,6 +86,10 @@ def _shell(name: str) -> HTMLResponse:
         '<form method="post" action="/logout" class="out"><button type="submit">Sign out</button></form></header>'
         '<main id="view" tabindex="-1"></main>'),
         '<script src="/static/app.js" defer></script>')
+
+
+def runs_dir() -> Path:
+    return Path(os.environ.get("BLOG_AGENT_RUNS_DIR") or REPO_ROOT / "runs")
 
 
 def create_app(hub, store, settings) -> Starlette:
@@ -230,6 +237,10 @@ def create_app(hub, store, settings) -> Starlette:
         return JSONResponse({"ok": True})
 
     @guard
+    async def api_overview(_req: Request):
+        return JSONResponse(await asyncio.to_thread(ov.overview, store, runs_dir()))
+
+    @guard
     async def api_browser(_req: Request):
         return JSONResponse({"tasks": store.browser_tasks(50)})
 
@@ -325,6 +336,7 @@ def create_app(hub, store, settings) -> Starlette:
         Route("/api/events", api_events),
         Route("/api/posts", api_posts),
         Route("/api/posts/{run_id}/{network}/{action}", api_post_action, methods=["POST"]),
+        Route("/api/overview", api_overview),
         Route("/api/browser", api_browser),
         Route("/api/health", api_health),
         Route("/api/whatsapp/reconnect", api_reconnect, methods=["POST"]),
